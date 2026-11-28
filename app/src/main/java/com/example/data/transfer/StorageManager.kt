@@ -192,6 +192,24 @@ class StorageManager(private val context: Context) {
         data object Skipped : DestinationResolution
     }
 
+    private fun isSymbolicLink(file: File): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            try {
+                java.nio.file.Files.isSymbolicLink(file.toPath())
+            } catch (_: Exception) {
+                false
+            }
+        } else {
+            try {
+                val parentCanon = file.parentFile?.canonicalFile ?: return false
+                val candidate = File(parentCanon, file.name)
+                candidate.canonicalPath != candidate.absolutePath
+            } catch (_: Exception) {
+                false
+            }
+        }
+    }
+
     fun peekExistingDestination(
         fileName: String,
         relativePath: String? = null,
@@ -208,11 +226,11 @@ class StorageManager(private val context: Context) {
             organizeByType -> File(baseDir, categorizeFile(sanitizedName, mimeType).folderName)
             else -> baseDir
         }
-        if (!SecurityValidator.isCanonicalSubPath(targetParent, baseDir)) {
+        if (isSymbolicLink(targetParent) || !SecurityValidator.isCanonicalSubPath(targetParent, baseDir)) {
             throw SecurityException("Invalid subfolder destination rejected")
         }
         val target = File(targetParent, sanitizedName)
-        if (!SecurityValidator.isCanonicalSubPath(target, baseDir)) {
+        if (isSymbolicLink(target) || !SecurityValidator.isCanonicalSubPath(target, baseDir)) {
             throw SecurityException("Invalid destination path rejected")
         }
         return if (target.exists()) target else findCaseInsensitiveMatch(targetParent, sanitizedName)
@@ -245,7 +263,7 @@ class StorageManager(private val context: Context) {
             else -> baseDir
         }
 
-        if (!SecurityValidator.isCanonicalSubPath(targetParent, baseDir)) {
+        if (isSymbolicLink(targetParent) || !SecurityValidator.isCanonicalSubPath(targetParent, baseDir)) {
             throw SecurityException("Invalid subfolder destination rejected")
         }
         if (!targetParent.exists()) {
@@ -253,7 +271,7 @@ class StorageManager(private val context: Context) {
         }
 
         val target = File(targetParent, sanitizedName)
-        if (!SecurityValidator.isCanonicalSubPath(target, baseDir)) {
+        if (isSymbolicLink(target) || !SecurityValidator.isCanonicalSubPath(target, baseDir)) {
             throw SecurityException("Invalid destination path rejected")
         }
 
@@ -329,28 +347,41 @@ class StorageManager(private val context: Context) {
     fun finalizeReceivedFile(
         tempFile: File,
         destinationFile: File,
-        mimeType: String = "application/octet-stream"
+        mimeType: String = "application/octet-stream",
+        relativePath: String? = null
     ): String? {
         val customUriStr = customTreeUri
         if (!customUriStr.isNullOrBlank()) {
             try {
                 val treeUri = Uri.parse(customUriStr)
-                val parentDocId = DocumentsContract.getTreeDocumentId(treeUri)
-                val parentDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, parentDocId)
-                val createdUri = DocumentsContract.createDocument(
-                    context.contentResolver,
-                    parentDocUri,
-                    mimeType,
-                    destinationFile.name
-                )
-                if (createdUri != null) {
-                    context.contentResolver.openOutputStream(createdUri)?.use { out ->
-                        FileInputStream(tempFile).use { input ->
-                            input.copyTo(out, bufferSize = 64 * 1024)
-                        }
+                val safeSubfolder = FileMetadata.sanitizeRelativePath(relativePath)
+                    ?.substringBeforeLast('/', "")
+                    ?.takeIf { it.isNotBlank() }
+                    ?: run {
+                        val base = downloadsDir.canonicalPath
+                        val parentCanon = destinationFile.parentFile?.canonicalPath ?: base
+                        parentCanon.removePrefix(base).trimStart(File.separatorChar)
+                            .replace(File.separatorChar, '/')
+                            .takeIf { it.isNotBlank() && parentCanon.startsWith(base) }
                     }
-                    tempFile.delete()
-                    return createdUri.toString()
+
+                val targetFolderUri = resolveOrCreateSafFolder(treeUri, safeSubfolder)
+                if (targetFolderUri != null) {
+                    val createdUri = DocumentsContract.createDocument(
+                        context.contentResolver,
+                        targetFolderUri,
+                        mimeType,
+                        destinationFile.name
+                    )
+                    if (createdUri != null) {
+                        context.contentResolver.openOutputStream(createdUri)?.use { out ->
+                            FileInputStream(tempFile).use { input ->
+                                input.copyTo(out, bufferSize = 64 * 1024)
+                            }
+                        }
+                        tempFile.delete()
+                        return createdUri.toString()
+                    }
                 }
             } catch (e: Exception) {
                 AppErrorReporter.reportThrowable(
@@ -461,8 +492,10 @@ class StorageManager(private val context: Context) {
     fun listReceivedFiles(): List<File> {
         val dir = downloadsDir
         val collected = mutableListOf<File>()
+
         fun collect(folder: File) {
             folder.listFiles()?.forEach { entry ->
+                if (isSymbolicLink(entry)) return@forEach
                 if (entry.isDirectory) {
                     collect(entry)
                 } else if (entry.isFile &&
@@ -476,6 +509,57 @@ class StorageManager(private val context: Context) {
         }
         collect(dir)
         return collected.sortedByDescending { it.lastModified() }
+    }
+
+    private fun resolveOrCreateSafFolder(treeUri: Uri, subfolderPath: String?): Uri? {
+        var currentDocId = DocumentsContract.getTreeDocumentId(treeUri) ?: return null
+        var currentDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, currentDocId)
+        if (subfolderPath.isNullOrBlank()) return currentDocUri
+
+        val segments = subfolderPath.split('/').filter { it.isNotBlank() && it != "." && it != ".." }
+        for (segment in segments) {
+            val childTreeUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, currentDocId)
+            var foundId: String? = null
+            try {
+                context.contentResolver.query(
+                    childTreeUri,
+                    arrayOf(
+                        DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                        DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                        DocumentsContract.Document.COLUMN_MIME_TYPE
+                    ),
+                    null,
+                    null,
+                    null
+                )?.use { cursor ->
+                    val idIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                    val nameIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                    val mimeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+                    while (cursor.moveToNext()) {
+                        val name = if (nameIdx >= 0) cursor.getString(nameIdx) else null
+                        val mime = if (mimeIdx >= 0) cursor.getString(mimeIdx) else null
+                        if (name == segment && mime == DocumentsContract.Document.MIME_TYPE_DIR && idIdx >= 0) {
+                            foundId = cursor.getString(idIdx)
+                            break
+                        }
+                    }
+                }
+            } catch (_: Exception) {}
+
+            val nextUri = if (foundId != null) {
+                DocumentsContract.buildDocumentUriUsingTree(treeUri, foundId)
+            } else {
+                DocumentsContract.createDocument(
+                    context.contentResolver,
+                    currentDocUri,
+                    DocumentsContract.Document.MIME_TYPE_DIR,
+                    segment
+                ) ?: return null
+            }
+            currentDocUri = nextUri
+            currentDocId = DocumentsContract.getDocumentId(nextUri)
+        }
+        return currentDocUri
     }
 
     fun listReceivedFileEntries(): List<ReceivedFileEntry> {
@@ -562,8 +646,8 @@ class StorageManager(private val context: Context) {
         }
     }
 
-    fun openFilePath(pathOrUri: String) {
-        if (pathOrUri.startsWith("content://")) {
+    fun openFilePath(pathOrUri: String): Boolean {
+        return if (pathOrUri.startsWith("content://")) {
             try {
                 val uri = Uri.parse(pathOrUri)
                 val mime = context.contentResolver.getType(uri) ?: "*/*"
@@ -573,15 +657,18 @@ class StorageManager(private val context: Context) {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
                 context.startActivity(intent)
-            } catch (_: Exception) {}
+                true
+            } catch (_: Exception) {
+                false
+            }
         } else {
             val file = File(pathOrUri)
-            if (file.exists()) openFile(file)
+            if (file.exists() && !isSymbolicLink(file)) openFile(file) else false
         }
     }
 
-    fun shareFilePath(pathOrUri: String, displayName: String) {
-        if (pathOrUri.startsWith("content://")) {
+    fun shareFilePath(pathOrUri: String, displayName: String): Boolean {
+        return if (pathOrUri.startsWith("content://")) {
             try {
                 val uri = Uri.parse(pathOrUri)
                 val mime = context.contentResolver.getType(uri) ?: "*/*"
@@ -594,10 +681,13 @@ class StorageManager(private val context: Context) {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
                 context.startActivity(chooser)
-            } catch (_: Exception) {}
+                true
+            } catch (_: Exception) {
+                false
+            }
         } else {
             val file = File(pathOrUri)
-            if (file.exists()) shareFile(file)
+            if (file.exists() && !isSymbolicLink(file)) shareFile(file) else false
         }
     }
 
@@ -688,8 +778,9 @@ class StorageManager(private val context: Context) {
         }
     }
 
-    fun openFile(file: File) {
-        try {
+    fun openFile(file: File): Boolean {
+        if (isSymbolicLink(file)) return false
+        return try {
             val uri = getFileUri(file)
             val mimeType = getMimeType(file)
             val intent = Intent(Intent.ACTION_VIEW).apply {
@@ -698,6 +789,7 @@ class StorageManager(private val context: Context) {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(intent)
+            true
         } catch (_: Exception) {
             try {
                 val uri = getFileUri(file)
@@ -707,12 +799,16 @@ class StorageManager(private val context: Context) {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
                 context.startActivity(intent)
-            } catch (_: Exception) {}
+                true
+            } catch (_: Exception) {
+                false
+            }
         }
     }
 
-    fun shareFile(file: File) {
-        try {
+    fun shareFile(file: File): Boolean {
+        if (isSymbolicLink(file)) return false
+        return try {
             val uri = getFileUri(file)
             val mimeType = getMimeType(file)
             val intent = Intent(Intent.ACTION_SEND).apply {
@@ -724,11 +820,15 @@ class StorageManager(private val context: Context) {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(chooser)
-        } catch (_: Exception) {}
+            true
+        } catch (_: Exception) {
+            false
+        }
     }
 
     fun deleteFile(file: File): Boolean {
         return try {
+            if (isSymbolicLink(file)) return false
             file.delete()
         } catch (_: Exception) {
             false
@@ -741,7 +841,8 @@ class StorageManager(private val context: Context) {
             if (pathOrUri.startsWith("content://")) {
                 DocumentsContract.deleteDocument(context.contentResolver, Uri.parse(pathOrUri))
             } else {
-                File(pathOrUri).delete()
+                val f = File(pathOrUri)
+                if (isSymbolicLink(f)) false else f.delete()
             }
         } catch (_: Exception) {
             false

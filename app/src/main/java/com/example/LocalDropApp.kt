@@ -31,6 +31,7 @@ class LocalDropApp : Application() {
         // Startup queue recovery & orphan temp file maintenance (preserves resumable partials)
         appScope.launch {
             try {
+                container.settingsRepository.isLoaded.first { it }
                 val recoverableIds = container.transferManager.recoverInterruptedTransfers()
                 val currentSettings = container.settingsRepository.settings.first()
                 if (currentSettings.autoCleanTempFiles) {
@@ -69,6 +70,7 @@ class LocalDropApp : Application() {
 
         // Observe port setting and restart TCP server cleanly when port changes
         appScope.launch {
+            container.settingsRepository.isLoaded.first { it }
             container.settingsRepository.settings
                 .map { it.port }
                 .distinctUntilChanged()

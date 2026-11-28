@@ -1,6 +1,8 @@
 package com.example.data.transfer
 
 import android.app.Notification
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
@@ -12,6 +14,7 @@ import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.example.LocalDropApp
+import com.example.MainActivity
 import com.example.R
 import com.example.domain.model.TransferStatus
 import kotlinx.coroutines.CoroutineScope
@@ -113,18 +116,33 @@ class FileTransferService : Service() {
         } catch (_: Exception) {}
     }
 
-    private fun startInForeground() {
-        val notificationHelper = TransferNotificationHelper(applicationContext)
-        val notification: Notification = NotificationCompat.Builder(
+    private fun buildServiceNotification(contentText: String): Notification {
+        TransferNotificationHelper(applicationContext) // Ensures channels exist
+        val openAppIntent = Intent(applicationContext, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val contentPending = PendingIntent.getActivity(
+            applicationContext,
+            NOTIFICATION_ID,
+            openAppIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        return NotificationCompat.Builder(
             applicationContext,
             TransferNotificationHelper.CHANNEL_TRANSFERS
         )
             .setContentTitle("LocalDrop File Sharing")
-            .setContentText("Transferring files over local network…")
-            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setContentText(contentText)
+            .setSmallIcon(R.drawable.ic_notification_localdrop)
             .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setContentIntent(contentPending)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .build()
+    }
+
+    private fun startInForeground() {
+        val notification = buildServiceNotification("Transferring files over local network…")
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(
@@ -141,12 +159,25 @@ class FileTransferService : Service() {
         observationJob?.cancel()
         val app = application as? LocalDropApp ?: return
         val transferManager = app.container.transferManager
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
 
         observationJob = scope.launch {
             transferManager.activeTransfers.collect { list ->
-                val hasActive = list.any { it.status == TransferStatus.ACTIVE || (it.status == TransferStatus.PENDING && !it.isPaused) }
-                if (!hasActive) {
+                val running = list.filter {
+                    it.status == TransferStatus.ACTIVE || (it.status == TransferStatus.PENDING && !it.isPaused)
+                }
+                if (running.isEmpty()) {
                     stopForegroundService()
+                } else {
+                    val text = if (running.size == 1) {
+                        val first = running.first()
+                        "${first.fileName} (${(first.progress * 100).toInt()}%)"
+                    } else {
+                        "${running.size} transfers in progress on local network"
+                    }
+                    try {
+                        nm?.notify(NOTIFICATION_ID, buildServiceNotification(text))
+                    } catch (_: Exception) {}
                 }
             }
         }

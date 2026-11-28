@@ -21,6 +21,10 @@ class TransferNotificationHelper(private val context: Context) {
         const val NOTIFICATION_ID_GROUP_SUMMARY = 1001
         const val NOTIFICATION_ID_PROGRESS_BASE = 1000
         const val NOTIFICATION_ID_REQUEST = 999
+
+        fun progressNotificationId(transferId: String): Int {
+            return 10_000 + ((transferId.hashCode() and 0x7FFFFFFF) % 1_000_000)
+        }
     }
 
     private val notificationManager = NotificationManagerCompat.from(context)
@@ -68,13 +72,14 @@ class TransferNotificationHelper(private val context: Context) {
 
     fun showIncomingTransferRequest(request: IncomingTransferRequest) {
         try {
+            val baseReqCode = 4_010_000 + ((request.sessionId.hashCode() and 0x7FFFFFFF) % 100_000) * 2
             val acceptIntent = Intent(context, TransferNotificationReceiver::class.java).apply {
                 action = TransferNotificationReceiver.ACTION_ACCEPT_TRANSFER
                 putExtra(TransferNotificationReceiver.EXTRA_SESSION_ID, request.sessionId)
             }
             val acceptPending = PendingIntent.getBroadcast(
                 context,
-                request.sessionId.hashCode(),
+                baseReqCode,
                 acceptIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
@@ -85,7 +90,7 @@ class TransferNotificationHelper(private val context: Context) {
             }
             val declinePending = PendingIntent.getBroadcast(
                 context,
-                request.sessionId.hashCode() + 1,
+                baseReqCode + 1,
                 declineIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
@@ -109,37 +114,64 @@ class TransferNotificationHelper(private val context: Context) {
     }
 
     fun showTransferProgress(
-        notificationId: Int,
+        notificationId: Int = NOTIFICATION_ID_PROGRESS_BASE,
         transferId: String,
         fileName: String,
         progressPercent: Int,
         speedStr: String,
-        activeCount: Int = 1
+        activeCount: Int = 1,
+        isPaused: Boolean = false
     ) {
         try {
+            val safeId = if (notificationId <= 1001) progressNotificationId(transferId) else notificationId
+            val reqBase = safeId * 4
+
             val cancelIntent = Intent(context, TransferNotificationReceiver::class.java).apply {
                 action = TransferNotificationReceiver.ACTION_CANCEL_TRANSFER
                 putExtra(TransferNotificationReceiver.EXTRA_TRANSFER_ID, transferId)
             }
             val cancelPending = PendingIntent.getBroadcast(
                 context,
-                notificationId,
+                reqBase + 1,
                 cancelIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
 
+            val toggleIntent = Intent(context, TransferNotificationReceiver::class.java).apply {
+                action = if (isPaused) {
+                    TransferNotificationReceiver.ACTION_RESUME_TRANSFER
+                } else {
+                    TransferNotificationReceiver.ACTION_PAUSE_TRANSFER
+                }
+                putExtra(TransferNotificationReceiver.EXTRA_TRANSFER_ID, transferId)
+            }
+            val togglePending = PendingIntent.getBroadcast(
+                context,
+                reqBase + 2,
+                toggleIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+
+            val clampedPercent = progressPercent.coerceIn(0, 100)
+            val contentText = if (isPaused) {
+                "Paused at $clampedPercent%"
+            } else {
+                "$clampedPercent% • $speedStr"
+            }
+
             val builder = NotificationCompat.Builder(context, CHANNEL_TRANSFERS)
                 .setSmallIcon(R.drawable.ic_notification_localdrop)
-                .setContentTitle(fileName)
-                .setContentText("$progressPercent% • $speedStr")
-                .setProgress(100, progressPercent, false)
-                .setOngoing(true)
+                .setContentTitle(if (isPaused) "Paused • $fileName" else fileName)
+                .setContentText(contentText)
+                .setProgress(100, clampedPercent, false)
+                .setOngoing(!isPaused)
                 .setGroup(GROUP_TRANSFERS)
-                .setContentIntent(createOpenAppPendingIntent(notificationId))
+                .setContentIntent(createOpenAppPendingIntent(reqBase))
                 .setOnlyAlertOnce(true)
+                .addAction(0, if (isPaused) "Resume" else "Pause", togglePending)
                 .addAction(0, "Cancel", cancelPending)
 
-            notificationManager.notify(notificationId, builder.build())
+            notificationManager.notify(safeId, builder.build())
 
             if (activeCount > 1) {
                 val summary = NotificationCompat.Builder(context, CHANNEL_TRANSFERS)
@@ -150,13 +182,22 @@ class TransferNotificationHelper(private val context: Context) {
                     .setGroupSummary(true)
                     .setOnlyAlertOnce(true)
                     .setOngoing(true)
+                    .setContentIntent(createOpenAppPendingIntent(NOTIFICATION_ID_GROUP_SUMMARY))
                     .build()
                 notificationManager.notify(NOTIFICATION_ID_GROUP_SUMMARY, summary)
+            } else {
+                notificationManager.cancel(NOTIFICATION_ID_GROUP_SUMMARY)
             }
         } catch (_: SecurityException) {}
     }
 
-    fun showTransferComplete(notificationId: Int, fileName: String, totalSize: String, isSend: Boolean = false) {
+    fun showTransferComplete(
+        notificationId: Int,
+        fileName: String,
+        totalSize: String,
+        isSend: Boolean = false,
+        remainingActiveCount: Int = 0
+    ) {
         try {
             val verb = if (isSend) "sent" else "received"
             val builder = NotificationCompat.Builder(context, CHANNEL_TRANSFERS)
@@ -165,10 +206,12 @@ class TransferNotificationHelper(private val context: Context) {
                 .setContentText("$fileName ($totalSize) $verb successfully")
                 .setGroup(GROUP_TRANSFERS)
                 .setAutoCancel(true)
-                .setContentIntent(createOpenAppPendingIntent(notificationId))
+                .setContentIntent(createOpenAppPendingIntent(notificationId * 4))
 
             notificationManager.notify(notificationId, builder.build())
-            notificationManager.cancel(NOTIFICATION_ID_GROUP_SUMMARY)
+            if (remainingActiveCount <= 0) {
+                notificationManager.cancel(NOTIFICATION_ID_GROUP_SUMMARY)
+            }
         } catch (_: SecurityException) {}
     }
 
@@ -177,16 +220,18 @@ class TransferNotificationHelper(private val context: Context) {
         transferId: String,
         fileName: String,
         reason: String,
-        canRetry: Boolean = false
+        canRetry: Boolean = false,
+        remainingActiveCount: Int = 0
     ) {
         try {
+            val reqBase = notificationId * 4
             val builder = NotificationCompat.Builder(context, CHANNEL_TRANSFERS)
                 .setSmallIcon(R.drawable.ic_notification_localdrop)
                 .setContentTitle("Transfer Failed")
                 .setContentText("$fileName: $reason")
                 .setGroup(GROUP_TRANSFERS)
                 .setAutoCancel(true)
-                .setContentIntent(createOpenAppPendingIntent(notificationId))
+                .setContentIntent(createOpenAppPendingIntent(reqBase))
 
             if (canRetry) {
                 val retryIntent = Intent(context, TransferNotificationReceiver::class.java).apply {
@@ -195,7 +240,7 @@ class TransferNotificationHelper(private val context: Context) {
                 }
                 val retryPending = PendingIntent.getBroadcast(
                     context,
-                    notificationId + 2,
+                    reqBase + 3,
                     retryIntent,
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
                 )
@@ -203,7 +248,9 @@ class TransferNotificationHelper(private val context: Context) {
             }
 
             notificationManager.notify(notificationId, builder.build())
-            notificationManager.cancel(NOTIFICATION_ID_GROUP_SUMMARY)
+            if (remainingActiveCount <= 0) {
+                notificationManager.cancel(NOTIFICATION_ID_GROUP_SUMMARY)
+            }
         } catch (_: SecurityException) {}
     }
 

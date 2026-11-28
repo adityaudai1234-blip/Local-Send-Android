@@ -6,8 +6,10 @@
    See https://developer.android.com/about/versions/12/backup-restore
 -->
 <full-backup-content>
-    <!--
-   <include domain="sharedpref" path="."/>
-   <exclude domain="sharedpref" path="device.xml"/>
--->
+    <exclude domain="file" path="tls" />
+    <exclude domain="file" path="security" />
+    <exclude domain="file" path="localdrop_crash_diagnostics.log" />
+    <exclude domain="database" path="localdrop.db" />
+    <exclude domain="database" path="localdrop.db-wal" />
+    <exclude domain="database" path="localdrop.db-shm" />
 </full-backup-content>

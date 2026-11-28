@@ -183,17 +183,21 @@ class TransfersViewModel(
         transferRepository.clearAll()
     }
 
-    fun openFile(item: TransferItem) {
+    fun openFile(item: TransferItem): Boolean {
         val path = item.filePath
-        if (!path.isNullOrBlank()) {
+        return if (!path.isNullOrBlank()) {
             storageManager.openFilePath(path)
+        } else {
+            false
         }
     }
 
-    fun shareFile(item: TransferItem) {
+    fun shareFile(item: TransferItem): Boolean {
         val path = item.filePath
-        if (!path.isNullOrBlank()) {
+        return if (!path.isNullOrBlank()) {
             storageManager.shareFilePath(path, item.fileName)
+        } else {
+            false
         }
     }
 

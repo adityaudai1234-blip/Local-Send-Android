@@ -351,7 +351,11 @@ fun ReceivedFilesScreen(
                                     previewEntry = entry
                                 }
                             },
-                            onShare = { storageManager.shareFile(entry.file) },
+                            onShare = {
+                                if (!storageManager.shareFile(entry.file)) {
+                                    scope.launch { snackbarHostState.showSnackbar("Unable to share ${entry.name}") }
+                                }
+                            },
                             onDelete = { pendingDelete = entry }
                         )
                     }
@@ -368,8 +372,16 @@ fun ReceivedFilesScreen(
             mimeType = entry.mimeType,
             relativeFolder = entry.relativeFolder.takeIf { it.isNotBlank() },
             file = entry.file,
-            onOpen = { storageManager.openFile(entry.file) },
-            onShare = { storageManager.shareFile(entry.file) },
+            onOpen = {
+                if (!storageManager.openFile(entry.file)) {
+                    scope.launch { snackbarHostState.showSnackbar("No installed app found to open ${entry.name}") }
+                }
+            },
+            onShare = {
+                if (!storageManager.shareFile(entry.file)) {
+                    scope.launch { snackbarHostState.showSnackbar("Unable to share ${entry.name}") }
+                }
+            },
             onDismiss = { previewEntry = null }
         )
     }

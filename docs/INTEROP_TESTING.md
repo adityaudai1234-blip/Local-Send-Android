@@ -13,8 +13,8 @@ Validates [`protocol/localdrop-protocol.schema.json`](../protocol/localdrop-prot
 node --test protocol/tests/protocol_reference_peer.mjs
 ```
 
-### 1.2 Android Full Test Suite (Phases 1–9 + Live Bidirectional Wire Interop)
-`Phase9CrossPlatformInteropTest` spawns `protocol/tests/protocol_reference_peer.mjs --serve` over loopback `127.0.0.1` and executes real TLS-pinned pairing, replay rejection, bidirectional file/folder transfers, corrupted-EOF checksum rejection, Room `v5 -> v6` migration, 100-file batch stress, 10 MB TLS streaming, and zero-socket-leak assertions:
+### 1.2 Android Full Test Suite (Phases 1–10 + Live Bidirectional Wire Interop & Stress)
+`Phase9CrossPlatformInteropTest` spawns `protocol/tests/protocol_reference_peer.mjs --serve` over loopback `127.0.0.1` and executes real TLS-pinned pairing, replay rejection, bidirectional file/folder transfers, and corrupted-EOF checksum rejection. `Phase10FinalQaAndReleaseTest` adds manifest/backup/FileProvider security audits, symlink traversal rejection, notification action dispatch, 200+ nested file stress with multi-device delivery and zero socket leaks, >4 GB offset precision, tampered-resume reset, and 48dp accessibility verification:
 
 ```bash
 gradle :app:testDebugUnitTest

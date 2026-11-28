@@ -25,6 +25,9 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -141,11 +144,25 @@ class HomeViewModel(
 
     init {
         viewModelScope.launch {
-            settings.collect { currentSettings ->
-                if (currentSettings.broadcastEnabled) {
-                    discoveryRepository.startAdvertising(currentSettings.deviceName, currentSettings.port)
+            settingsRepository.isLoaded.first { it }
+            _isReceivingActive.value = settings.value.broadcastEnabled
+            var lastConfig: Triple<Boolean, String, Int>? = null
+            settings
+                .map { Triple(it.broadcastEnabled, it.deviceName, it.port) }
+                .distinctUntilChanged()
+                .collect { cfg ->
+                    val (enabled, name, port) = cfg
+                    _isReceivingActive.value = enabled
+                    if (enabled) {
+                        if (lastConfig != null && lastConfig != cfg) {
+                            discoveryRepository.stopAdvertising()
+                        }
+                        discoveryRepository.startAdvertising(name, port)
+                    } else if (lastConfig?.first == true) {
+                        discoveryRepository.stopAdvertising()
+                    }
+                    lastConfig = cfg
                 }
-            }
         }
         discoveryRepository.startDiscovery()
     }

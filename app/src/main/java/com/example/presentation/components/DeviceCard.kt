@@ -29,6 +29,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -97,15 +99,17 @@ fun DeviceCard(
                                 .size(8.dp)
                                 .clip(CircleShape)
                                 .background(StatusSuccess)
+                                .semantics { contentDescription = "Online" }
                         )
                     }
                 }
 
                 Spacer(modifier = Modifier.size(2.dp))
 
+                val statusLabel = if (device.isOnline) "Online" else "Offline"
                 val tlsSuffix = if (device.tlsSupported) " • TLS" else ""
                 Text(
-                    text = "${device.deviceType.friendlyPlatformName} • ${device.displaySubtitle}$tlsSuffix",
+                    text = "$statusLabel • ${device.deviceType.friendlyPlatformName} • ${device.displaySubtitle}$tlsSuffix",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,

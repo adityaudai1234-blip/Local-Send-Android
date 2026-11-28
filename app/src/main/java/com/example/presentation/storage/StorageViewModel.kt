@@ -112,11 +112,7 @@ class StorageViewModel(
         }
     }
 
-    fun openFile(file: File) {
-        storageManager.openFile(file)
-    }
+    fun openFile(file: File): Boolean = storageManager.openFile(file)
 
-    fun shareFile(file: File) {
-        storageManager.shareFile(file)
-    }
+    fun shareFile(file: File): Boolean = storageManager.shareFile(file)
 }

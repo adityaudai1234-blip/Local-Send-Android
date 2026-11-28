@@ -100,20 +100,24 @@ object TlsTransport {
         context: Context,
         commonName: String = "LocalDrop Peer"
     ): LocalTlsIdentity? {
+        val tlsDir = File(context.filesDir, "tls").apply { if (!exists()) mkdirs() }
+        val certFile = File(tlsDir, CERT_FILE_NAME)
+        val keyFile = File(tlsDir, KEY_FILE_NAME)
+
         cachedIdentity?.let { existing ->
-            try {
-                existing.certificate.checkValidity()
-                return existing
-            } catch (_: Exception) {
+            if (certFile.exists() && keyFile.exists()) {
+                try {
+                    existing.certificate.checkValidity()
+                    return existing
+                } catch (_: Exception) {
+                    cachedIdentity = null
+                }
+            } else {
                 cachedIdentity = null
             }
         }
 
         return try {
-            val tlsDir = File(context.filesDir, "tls").apply { if (!exists()) mkdirs() }
-            val certFile = File(tlsDir, CERT_FILE_NAME)
-            val keyFile = File(tlsDir, KEY_FILE_NAME)
-
             val loaded = if (certFile.exists() && keyFile.exists()) {
                 loadIdentityFromFiles(certFile, keyFile)
             } else {
@@ -177,6 +181,11 @@ object TlsTransport {
         try {
             certFile.writeBytes(cert.encoded)
             keyFile.writeBytes(keyPair.private.encoded)
+            keyFile.setReadable(false, false)
+            keyFile.setReadable(true, true)
+            keyFile.setWritable(false, false)
+            keyFile.setWritable(true, true)
+            keyFile.setExecutable(false, false)
         } catch (e: Exception) {
             Log.w(TAG, "Unable to persist TLS identity to filesDir: ${e.message}")
         }

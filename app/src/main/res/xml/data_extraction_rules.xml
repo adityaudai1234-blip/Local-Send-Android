@@ -5,15 +5,19 @@
 -->
 <data-extraction-rules>
     <cloud-backup>
-        <!-- TODO: Use <include> and <exclude> to control what is backed up.
-        <include .../>
-        <exclude .../>
-        -->
+        <exclude domain="file" path="tls" />
+        <exclude domain="file" path="security" />
+        <exclude domain="file" path="localdrop_crash_diagnostics.log" />
+        <exclude domain="database" path="localdrop.db" />
+        <exclude domain="database" path="localdrop.db-wal" />
+        <exclude domain="database" path="localdrop.db-shm" />
     </cloud-backup>
-    <!--
     <device-transfer>
-        <include .../>
-        <exclude .../>
+        <exclude domain="file" path="tls" />
+        <exclude domain="file" path="security" />
+        <exclude domain="file" path="localdrop_crash_diagnostics.log" />
+        <exclude domain="database" path="localdrop.db" />
+        <exclude domain="database" path="localdrop.db-wal" />
+        <exclude domain="database" path="localdrop.db-shm" />
     </device-transfer>
-    -->
 </data-extraction-rules>

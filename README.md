@@ -28,7 +28,7 @@ LocalDrop is a privacy-focused, zero-cloud Android file-sharing application buil
 - `app/src/main/java/com/example/util/` — `NetworkUtils`, `PermissionHelper`, `LocalCrashReporter`, `PerformanceMonitor`.
 - `protocol/` — Canonical `localdrop-protocol.schema.json`, golden JSON fixtures (`protocol/fixtures/`), and standalone Node.js Reference Peer wire suite (`protocol/tests/protocol_reference_peer.mjs`).
 
-See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), [`PROTOCOL_SPECIFICATION.md`](PROTOCOL_SPECIFICATION.md), [`docs/SECURITY.md`](docs/SECURITY.md), [`docs/COMPATIBILITY_MATRIX.md`](docs/COMPATIBILITY_MATRIX.md), and [`docs/INTEROP_TESTING.md`](docs/INTEROP_TESTING.md) for deep technical details.
+See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), [`PROTOCOL_SPECIFICATION.md`](PROTOCOL_SPECIFICATION.md), [`docs/SECURITY.md`](docs/SECURITY.md), [`docs/SECURITY_AUDIT_REPORT.md`](docs/SECURITY_AUDIT_REPORT.md), [`docs/PLAY_STORE_LISTING.md`](docs/PLAY_STORE_LISTING.md), [`docs/COMPATIBILITY_MATRIX.md`](docs/COMPATIBILITY_MATRIX.md), and [`docs/INTEROP_TESTING.md`](docs/INTEROP_TESTING.md) for deep technical details.
 
 ---
 
@@ -38,7 +38,7 @@ See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), [`PROTOCOL_SPECIFICATION.md`
 # Run independent Node.js Reference Peer wire & schema tests
 node --test protocol/tests/protocol_reference_peer.mjs
 
-# Run Android JVM & Robolectric test suite (Phases 1-9 including live Android <-> Node interop)
+# Run Android JVM & Robolectric test suite (Phases 1-10 including live Android <-> Node interop, security audit, and stress tests)
 gradle :app:testDebugUnitTest
 
 # Build debug APK

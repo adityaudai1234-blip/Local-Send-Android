@@ -47,3 +47,18 @@
 -keepnames class kotlinx.coroutines.internal.MainDispatcherFactory {}
 -keepnames class kotlinx.coroutines.CoroutineExceptionHandler {}
 -dontwarn kotlinx.coroutines.flow.**
+
+# AndroidX Glance & RemoteViews
+-keep class androidx.glance.** { *; }
+-dontwarn androidx.glance.**
+
+# CameraX & Lifecycle
+-keep class androidx.camera.** { *; }
+-keepclassmembers class * extends androidx.lifecycle.ViewModel {
+    <init>(...);
+}
+
+# DataStore & Google Services missing-module warnings
+-keep class androidx.datastore.** { *; }
+-dontwarn com.google.errorprone.annotations.**
+

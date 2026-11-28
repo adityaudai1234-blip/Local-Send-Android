@@ -63,6 +63,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -616,6 +618,9 @@ private fun QuickSendPeerCard(
                             .size(8.dp)
                             .clip(CircleShape)
                             .background(if (device.isOnline) StatusSuccess else Color.Gray)
+                            .semantics {
+                                contentDescription = if (device.isOnline) "Online" else "Offline"
+                            }
                     )
                 }
             }
@@ -628,9 +633,9 @@ private fun QuickSendPeerCard(
             )
             Text(
                 text = when {
-                    isLastDestination -> "Last used"
+                    isLastDestination -> "Last used • ${if (device.isOnline) "Online" else "Offline"}"
                     device.isOnline -> "Online • Tap to send"
-                    else -> device.ipAddress
+                    else -> "Offline • ${device.ipAddress}"
                 },
                 style = MaterialTheme.typography.labelSmall,
                 color = if (isLastDestination) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,

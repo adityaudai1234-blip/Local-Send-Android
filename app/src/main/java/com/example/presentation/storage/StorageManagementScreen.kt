@@ -228,6 +228,12 @@ fun StorageManagementScreen(
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
+                        } else if (settings.customDownloadTreeUri != null) {
+                            Text(
+                                text = "New transfers save directly to your selected folder; the file list below displays files stored in Downloads/LocalDrop.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
 
                         Row(
@@ -343,8 +349,16 @@ fun StorageManagementScreen(
                                 selectedPaths + file.absolutePath
                             }
                         },
-                        onOpen = { viewModel.openFile(file) },
-                        onShare = { viewModel.shareFile(file) }
+                        onOpen = {
+                            if (!viewModel.openFile(file)) {
+                                scope.launch { snackbarHostState.showSnackbar("No installed app found to open ${file.name}") }
+                            }
+                        },
+                        onShare = {
+                            if (!viewModel.shareFile(file)) {
+                                scope.launch { snackbarHostState.showSnackbar("Unable to share ${file.name}") }
+                            }
+                        }
                     )
                 }
             }

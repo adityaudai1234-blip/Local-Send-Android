@@ -236,10 +236,22 @@ fun TransfersScreen(
                                     item = item,
                                     onClick = { onOpenTransferDetails(item.id) },
                                     onOpenFile = if (!item.filePath.isNullOrBlank()) {
-                                        { viewModel.openFile(item) }
+                                        {
+                                            if (!viewModel.openFile(item)) {
+                                                scope.launch {
+                                                    snackbarHostState.showSnackbar("No installed app found to open ${item.fileName}")
+                                                }
+                                            }
+                                        }
                                     } else null,
                                     onShareFile = if (!item.filePath.isNullOrBlank()) {
-                                        { viewModel.shareFile(item) }
+                                        {
+                                            if (!viewModel.shareFile(item)) {
+                                                scope.launch {
+                                                    snackbarHostState.showSnackbar("Unable to share ${item.fileName}")
+                                                }
+                                            }
+                                        }
                                     } else null,
                                     onPauseResume = {
                                         if (item.isPaused || item.speed.contains("Pause", ignoreCase = true)) {

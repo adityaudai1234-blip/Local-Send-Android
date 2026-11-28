@@ -303,10 +303,18 @@ fun TransferHistoryTab(
                     item = item,
                     onClick = { onOpenDetails(item.id) },
                     onOpenFile = if (item.status == TransferStatus.COMPLETED && !item.filePath.isNullOrBlank()) {
-                        { viewModel.openFile(item) }
+                        {
+                            if (!viewModel.openFile(item)) {
+                                onShowMessage("No installed app found to open ${item.fileName}")
+                            }
+                        }
                     } else null,
                     onShareFile = if (item.status == TransferStatus.COMPLETED && !item.filePath.isNullOrBlank()) {
-                        { viewModel.shareFile(item) }
+                        {
+                            if (!viewModel.shareFile(item)) {
+                                onShowMessage("Unable to share ${item.fileName}")
+                            }
+                        }
                     } else null,
                     onRetry = if (item.status == TransferStatus.FAILED || item.status == TransferStatus.CANCELLED) {
                         {

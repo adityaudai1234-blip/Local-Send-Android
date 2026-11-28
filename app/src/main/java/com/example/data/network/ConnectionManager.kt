@@ -22,6 +22,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -60,6 +63,7 @@ class ConnectionManager(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var heartbeatJob: Job? = null
     private var reconnectJob: Job? = null
+    private var syncJob: Job? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     private val _connectionStates = MutableStateFlow<Map<String, ConnectionState>>(emptyMap())
@@ -101,6 +105,12 @@ class ConnectionManager(
             map + (deviceId to state)
         }
         onConnectionStateChanged?.invoke()
+    }
+
+    fun registerConnectedDevice(device: PairedDevice) {
+        userDisconnectedIds.remove(device.id)
+        activeDevices[device.id] = device
+        setConnectionState(device.id, ConnectionState.Connected)
     }
 
     fun recordError(
@@ -289,7 +299,8 @@ class ConnectionManager(
      */
     fun syncDiscoveredPeers(discovered: List<Device>, pairedDevices: List<PairedDevice>) {
         if (discovered.isEmpty() || pairedDevices.isEmpty()) return
-        scope.launch {
+        syncJob?.cancel()
+        syncJob = scope.launch {
             for (paired in pairedDevices) {
                 val match = discovered.find { d ->
                     d.id == paired.id ||
@@ -438,8 +449,14 @@ class ConnectionManager(
         heartbeatJob = scope.launch {
             while (isActive) {
                 delay(20_000) // Heartbeat every 20s
-                for (device in activeDevices.values) {
-                    val ok = ping(device)
+                val snapshot = activeDevices.values.toList()
+                if (snapshot.isEmpty()) continue
+                val results = coroutineScope {
+                    snapshot.map { device ->
+                        async { device to ping(device) }
+                    }.awaitAll()
+                }
+                for ((device, ok) in results) {
                     if (!ok) {
                         Log.w(TAG, "Heartbeat lost for ${device.alias} (${device.ipAddress})")
                         recordError(device.alias, "${device.ipAddress}:${device.port}", "Heartbeat timeout")
@@ -455,6 +472,7 @@ class ConnectionManager(
     fun cleanup() {
         heartbeatJob?.cancel()
         reconnectJob?.cancel()
+        syncJob?.cancel()
         val ctx = context
         val cb = networkCallback
         if (ctx != null && cb != null) {

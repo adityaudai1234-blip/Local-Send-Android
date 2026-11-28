@@ -10,6 +10,8 @@ class TransferNotificationReceiver : BroadcastReceiver() {
     companion object {
         const val ACTION_ACCEPT_TRANSFER = "com.example.localdrop.action.ACCEPT_TRANSFER"
         const val ACTION_REJECT_TRANSFER = "com.example.localdrop.action.REJECT_TRANSFER"
+        const val ACTION_PAUSE_TRANSFER = "com.example.localdrop.action.PAUSE_TRANSFER"
+        const val ACTION_RESUME_TRANSFER = "com.example.localdrop.action.RESUME_TRANSFER"
         const val ACTION_CANCEL_TRANSFER = "com.example.localdrop.action.CANCEL_TRANSFER"
         const val ACTION_RETRY_TRANSFER = "com.example.localdrop.action.RETRY_TRANSFER"
 
@@ -40,14 +42,23 @@ class TransferNotificationReceiver : BroadcastReceiver() {
                 }
                 notificationHelper.cancelIncomingRequestNotification()
             }
+            ACTION_PAUSE_TRANSFER -> {
+                val transferId = intent.getStringExtra(EXTRA_TRANSFER_ID) ?: return
+                transferManager.pauseTransfer(transferId)
+            }
+            ACTION_RESUME_TRANSFER -> {
+                val transferId = intent.getStringExtra(EXTRA_TRANSFER_ID) ?: return
+                transferManager.resumeTransfer(transferId)
+            }
             ACTION_CANCEL_TRANSFER -> {
                 val transferId = intent.getStringExtra(EXTRA_TRANSFER_ID) ?: return
                 transferManager.cancelTransfer(transferId)
+                notificationHelper.cancelNotification(TransferNotificationHelper.progressNotificationId(transferId))
             }
             ACTION_RETRY_TRANSFER -> {
                 val transferId = intent.getStringExtra(EXTRA_TRANSFER_ID) ?: return
                 transferManager.retryFailedTransfer(transferId)
-                notificationHelper.cancelNotification(transferId.hashCode())
+                notificationHelper.cancelNotification(TransferNotificationHelper.progressNotificationId(transferId))
             }
         }
     }

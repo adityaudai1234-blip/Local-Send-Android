@@ -13,6 +13,7 @@ import com.example.domain.model.DeviceType
 import com.example.domain.model.ErrorCategory
 import com.example.util.NetworkUtils
 import com.example.util.PerformanceMonitor
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -25,6 +26,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.nio.charset.StandardCharsets
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -162,7 +164,7 @@ class NsdDiscoveryManager(
 
                 override fun onServiceFound(service: NsdServiceInfo) {
                     val registeredName = _registeredServiceName.value
-                    if (registeredName != null && service.serviceName.contains(registeredName)) {
+                    if (registeredName != null && service.serviceName == registeredName) {
                         return
                     }
                     if (resolvingServices.add(service.serviceName)) {
@@ -225,75 +227,85 @@ class NsdDiscoveryManager(
         }
     }
 
-    private fun resolveSingleService(serviceInfo: NsdServiceInfo) {
+    private suspend fun resolveSingleService(serviceInfo: NsdServiceInfo) {
         val manager = nsdManager ?: return
         val currentRegistered = _registeredServiceName.value
+        val done = CompletableDeferred<Unit>()
 
         try {
             val resolveListener = object : NsdManager.ResolveListener {
                 override fun onResolveFailed(service: NsdServiceInfo, errorCode: Int) {
                     Log.w(TAG, "Resolve failed for ${service.serviceName}, code $errorCode")
+                    done.complete(Unit)
                 }
 
                 override fun onServiceResolved(resolvedInfo: NsdServiceInfo) {
-                    val hostAddress = (resolvedInfo.host?.hostAddress ?: "").substringBefore('%')
-                    val localIpv4 = NetworkUtils.getLocalIpv4Address() ?: ""
-                    val localIpv6 = NetworkUtils.getLocalIpv6Address() ?: ""
-                    val attributes = parseAttributes(resolvedInfo)
-                    val fingerprint = attributes[DiscoveryProtocol.KEY_FINGERPRINT]?.takeIf { it.isNotBlank() }
+                    try {
+                        val hostAddress = (resolvedInfo.host?.hostAddress ?: "").substringBefore('%')
+                        val localIpv4 = NetworkUtils.getLocalIpv4Address() ?: ""
+                        val localIpv6 = NetworkUtils.getLocalIpv6Address() ?: ""
+                        val attributes = parseAttributes(resolvedInfo)
+                        val fingerprint = attributes[DiscoveryProtocol.KEY_FINGERPRINT]?.takeIf { it.isNotBlank() }
 
-                    val isSelfIp = hostAddress.isNotEmpty() &&
-                        (hostAddress == localIpv4 || hostAddress == localIpv6)
-                    val isSelf = (currentRegistered != null && resolvedInfo.serviceName.contains(currentRegistered)) ||
-                        (fingerprint != null && fingerprint == localFingerprint) ||
-                        (isSelfIp && resolvedInfo.port == lastAdvertisedPort)
+                        val isSelfIp = hostAddress.isNotEmpty() &&
+                            (hostAddress == localIpv4 || hostAddress == localIpv6)
+                        val isSelf = (currentRegistered != null && resolvedInfo.serviceName == currentRegistered) ||
+                            (fingerprint != null && fingerprint == localFingerprint) ||
+                            (isSelfIp && resolvedInfo.port == lastAdvertisedPort)
 
-                    if (isSelf) return
+                        if (isSelf) return
 
-                    if (!recordedInitialDiscoveryLatency && discoveryStartedAtMs > 0L) {
-                        recordedInitialDiscoveryLatency = true
-                        performanceMonitor?.recordDiscoveryDuration(
-                            (System.currentTimeMillis() - discoveryStartedAtMs).coerceAtLeast(1L)
+                        if (!recordedInitialDiscoveryLatency && discoveryStartedAtMs > 0L) {
+                            recordedInitialDiscoveryLatency = true
+                            performanceMonitor?.recordDiscoveryDuration(
+                                (System.currentTimeMillis() - discoveryStartedAtMs).coerceAtLeast(1L)
+                            )
+                        }
+
+                        val alias = attributes[DiscoveryProtocol.KEY_ALIAS]?.takeIf { it.isNotBlank() }
+                            ?: resolvedInfo.serviceName.replace("\\.", ".")
+                        val deviceTypeStr = attributes[DiscoveryProtocol.KEY_DEVICE_TYPE]
+                        val deviceType = DeviceType.fromIdentifier(deviceTypeStr)
+                        val protocol = attributes[DiscoveryProtocol.KEY_PROTOCOL] ?: DiscoveryProtocol.PROTOCOL_VERSION
+                        val model = attributes[DiscoveryProtocol.KEY_DEVICE_MODEL]
+                        val txtPort = attributes[DiscoveryProtocol.KEY_PORT]?.toIntOrNull()
+                        val resolvedPort = if (txtPort != null && txtPort in 1024..65535) txtPort else resolvedInfo.port
+                        val stableId = fingerprint ?: resolvedInfo.serviceName
+                        val certFingerprint = attributes[DiscoveryProtocol.KEY_CERT_FINGERPRINT]?.takeIf { it.isNotBlank() }
+                        val tlsSupported = attributes[DiscoveryProtocol.KEY_TLS_SUPPORTED]?.equals("true", ignoreCase = true) == true ||
+                            certFingerprint != null
+
+                        val device = Device(
+                            id = stableId,
+                            alias = alias,
+                            deviceType = deviceType,
+                            ipAddress = hostAddress,
+                            port = resolvedPort,
+                            isOnline = true,
+                            lastSeen = System.currentTimeMillis(),
+                            protocolVersion = protocol,
+                            model = model,
+                            isSelf = false,
+                            status = DeviceStatus.ONLINE,
+                            serviceName = resolvedInfo.serviceName,
+                            tlsSupported = tlsSupported,
+                            certFingerprint = certFingerprint
                         )
+
+                        upsertResolvedDevice(resolvedInfo.serviceName, device)
+                    } finally {
+                        done.complete(Unit)
                     }
-
-                    val alias = attributes[DiscoveryProtocol.KEY_ALIAS]?.takeIf { it.isNotBlank() }
-                        ?: resolvedInfo.serviceName.replace("\\.", ".")
-                    val deviceTypeStr = attributes[DiscoveryProtocol.KEY_DEVICE_TYPE]
-                    val deviceType = DeviceType.fromIdentifier(deviceTypeStr)
-                    val protocol = attributes[DiscoveryProtocol.KEY_PROTOCOL] ?: DiscoveryProtocol.PROTOCOL_VERSION
-                    val model = attributes[DiscoveryProtocol.KEY_DEVICE_MODEL]
-                    val txtPort = attributes[DiscoveryProtocol.KEY_PORT]?.toIntOrNull()
-                    val resolvedPort = if (txtPort != null && txtPort in 1024..65535) txtPort else resolvedInfo.port
-                    val stableId = fingerprint ?: resolvedInfo.serviceName
-                    val certFingerprint = attributes[DiscoveryProtocol.KEY_CERT_FINGERPRINT]?.takeIf { it.isNotBlank() }
-                    val tlsSupported = attributes[DiscoveryProtocol.KEY_TLS_SUPPORTED]?.equals("true", ignoreCase = true) == true ||
-                        certFingerprint != null
-
-                    val device = Device(
-                        id = stableId,
-                        alias = alias,
-                        deviceType = deviceType,
-                        ipAddress = hostAddress,
-                        port = resolvedPort,
-                        isOnline = true,
-                        lastSeen = System.currentTimeMillis(),
-                        protocolVersion = protocol,
-                        model = model,
-                        isSelf = false,
-                        status = DeviceStatus.ONLINE,
-                        serviceName = resolvedInfo.serviceName,
-                        tlsSupported = tlsSupported,
-                        certFingerprint = certFingerprint
-                    )
-
-                    upsertResolvedDevice(resolvedInfo.serviceName, device)
                 }
             }
 
             manager.resolveService(serviceInfo, resolveListener)
+            withTimeoutOrNull(4_000L) {
+                done.await()
+            }
         } catch (e: Exception) {
             Log.w(TAG, "Exception during resolve", e)
+            done.complete(Unit)
         }
     }
 

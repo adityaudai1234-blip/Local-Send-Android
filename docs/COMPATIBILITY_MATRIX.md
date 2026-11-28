@@ -31,8 +31,8 @@ This matrix summarizes protocol capabilities implemented in the **Android (`com.
 
 | Target Environment | Build & Execution Status | Notes |
 |---|---|---|
-| **Android JVM & Robolectric (API 36)** | **Verified** (`gradle :app:testDebugUnitTest`) | Full Phase 1–9 suite + live bidirectional Android ↔ Node.js Reference Peer wire tests over loopback TCP and pinned TLS. |
-| **Android Release Compile & APK** | **Verified** (`gradle :app:compileReleaseKotlin :app:lintVitalAnalyzeRelease :app:assembleDebug`) | Compiles cleanly with R8/Kotlin release checks. |
-| **Node.js `v2` Reference Peer** | **Verified** (`node --test protocol/tests/protocol_reference_peer.mjs`) | Standalone cross-platform wire & schema validator (`node v22.23.4`, `openssl 3.0.22`). |
-| **Companion Tauri Desktop App (Windows / macOS / Linux)** | **Not Built / Not Executed Here** | Tauri/Rust repository absent from workspace; wire contract locked via `/protocol/` JSON Schema, fixtures, and Reference Peer. Run physical LAN interop tests on Windows 11, macOS (APFS), and Linux once desktop binary is built. |
-| **Physical Multi-Device Wi-Fi / mDNS LAN** | **Not Executed in Container** | No physical Android hardware or LAN multicast switch in execution container; verified loopback sockets and mocked/harness NSD managers instead. |
+| **Android JVM & Robolectric (API 36)** | **Verified** (`gradle :app:testDebugUnitTest`) | Full Phase 1–10 suite: live bidirectional Android ↔ Node.js Reference Peer wire tests, security/backup/symlink/TLS-pinning audits, 200+ file stress, and Compose accessibility bounds. |
+| **Android Debug & Minified Release Builds** | **Verified** (`gradle :app:assembleDebug :app:compileReleaseKotlin :app:lintVitalAnalyzeRelease`) | Compiles cleanly with `isMinifyEnabled = true`, `isShrinkResources = true`, and R8 keep rules (`proguard-rules.pro`). |
+| **Node.js `v2` Reference Peer** | **Verified** (`node --test protocol/tests/protocol_reference_peer.mjs`) | Standalone cross-platform wire & schema validator. |
+| **Companion Tauri Desktop App (Windows / macOS / Linux)** | **Not Tested in Container** | Tauri/Rust repository is out of scope / absent from workspace; wire contract locked via `/protocol/` JSON Schema, fixtures, and Reference Peer. Run physical LAN interop tests on Windows 11, macOS (APFS), and Linux once desktop binary is built. |
+| **Physical Multi-Device Wi-Fi / mDNS LAN & Emulator** | **Not Tested in Container** | No emulator/ADB or physical LAN multicast hardware in execution container; verified loopback sockets and Robolectric/harness NSD tests instead. |

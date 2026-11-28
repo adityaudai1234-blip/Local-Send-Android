@@ -357,7 +357,13 @@ fun TransferDetailsScreen(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Button(
-                        onClick = { viewModel.openFile(item) },
+                        onClick = {
+                            if (!viewModel.openFile(item)) {
+                                scope.launch {
+                                    snackbarHostState.showSnackbar("No installed app found to open ${item.fileName}")
+                                }
+                            }
+                        },
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .weight(1f)
@@ -369,7 +375,13 @@ fun TransferDetailsScreen(
                     }
 
                     OutlinedButton(
-                        onClick = { viewModel.shareFile(item) },
+                        onClick = {
+                            if (!viewModel.shareFile(item)) {
+                                scope.launch {
+                                    snackbarHostState.showSnackbar("Unable to share ${item.fileName}")
+                                }
+                            }
+                        },
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .weight(1f)

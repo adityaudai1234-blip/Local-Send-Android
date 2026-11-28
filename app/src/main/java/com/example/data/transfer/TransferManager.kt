@@ -120,19 +120,36 @@ class TransferManager(
 
     var onStateChangedListener: (() -> Unit)? = null
 
+    private data class PeerEndpointSecurity(
+        val host: String,
+        val port: Int,
+        val peerId: String? = null,
+        val useTls: Boolean = false,
+        val certFingerprint: String? = null
+    )
+
     private val transferCancellationFlags = ConcurrentHashMap<String, Boolean>()
     private val transferPauseFlags = ConcurrentHashMap<String, Boolean>()
     private val retryableSendMap = ConcurrentHashMap<String, Pair<SelectedFile, Device>>()
     private val recoverableNetworkFailureIds = ConcurrentHashMap.newKeySet<String>()
     private val activeTransferSockets = ConcurrentHashMap<String, Socket>()
-    private val activeTransferPeers = ConcurrentHashMap<String, Pair<String, Int>>()
-    private val sessionPeerEndpoints = ConcurrentHashMap<String, Pair<String, Int>>()
+    private val activeTransferPeers = ConcurrentHashMap<String, PeerEndpointSecurity>()
+    private val sessionPeerEndpoints = ConcurrentHashMap<String, PeerEndpointSecurity>()
     private val pendingApprovalResponses = ConcurrentHashMap<String, CompletableDeferred<ProtocolMessage>>()
     private val pendingOutgoingApprovals = ConcurrentHashMap<String, CompletableDeferred<ProtocolMessage>>()
     private val pendingConflictDecisions = ConcurrentHashMap<String, CompletableDeferred<ConflictDecision>>()
     private val sessionConflictPolicies = ConcurrentHashMap<String, ConflictAction>()
     private val requestQueueLock = Any()
     private val incomingRequestQueue = ArrayDeque<IncomingTransferRequest>()
+
+    fun activeSocketCount(): Int = activeTransferSockets.size
+
+    private fun remainingActiveNotificationCount(excludeTransferId: String): Int {
+        return _activeTransfers.value.count {
+            it.id != excludeTransferId &&
+                (it.status == TransferStatus.ACTIVE || (it.status == TransferStatus.PENDING && !it.isPaused))
+        }
+    }
 
     init {
         scope.launch {
@@ -785,7 +802,13 @@ class TransferManager(
                 val requestCompletionAck = negotiatedVersion == ProtocolConstants.VERSION_V2
 
                 val fileStartTime = System.currentTimeMillis()
-                activeTransferPeers[transferId] = target.ipAddress to target.port
+                activeTransferPeers[transferId] = PeerEndpointSecurity(
+                    host = target.ipAddress,
+                    port = target.port,
+                    peerId = target.id,
+                    useTls = useTlsForData,
+                    certFingerprint = expectedCertFp
+                )
 
                 if (meta.isDirectory) {
                     var dirSocket: Socket? = null
@@ -984,10 +1007,11 @@ class TransferManager(
 
                     if (settings.showNotifications && settings.notifyTransferComplete) {
                         notificationHelper.showTransferComplete(
-                            notificationId = transferId.hashCode(),
+                            notificationId = TransferNotificationHelper.progressNotificationId(transferId),
                             fileName = meta.fileName,
                             totalSize = TransferItem.formatBytes(meta.fileSize),
-                            isSend = true
+                            isSend = true,
+                            remainingActiveCount = remainingActiveNotificationCount(transferId)
                         )
                     }
                     recoverableNetworkFailureIds.remove(transferId)
@@ -1044,11 +1068,12 @@ class TransferManager(
                         )
                         if (settings.showNotifications && settings.notifyTransferComplete) {
                             notificationHelper.showTransferFailed(
-                                notificationId = transferId.hashCode(),
+                                notificationId = TransferNotificationHelper.progressNotificationId(transferId),
                                 transferId = transferId,
                                 fileName = meta.fileName,
                                 reason = reason,
-                                canRetry = retryableSendMap.containsKey(transferId)
+                                canRetry = retryableSendMap.containsKey(transferId),
+                                remainingActiveCount = remainingActiveNotificationCount(transferId)
                             )
                         }
                         return
@@ -1203,12 +1228,13 @@ class TransferManager(
                             it.status == TransferStatus.ACTIVE || (it.status == TransferStatus.PENDING && !it.isPaused)
                         }
                         notificationHelper.showTransferProgress(
-                            notificationId = transferId.hashCode(),
+                            notificationId = TransferNotificationHelper.progressNotificationId(transferId),
                             transferId = transferId,
                             fileName = file.name,
                             progressPercent = (progress * 100).toInt(),
                             speedStr = currentSpeedStr,
-                            activeCount = activeCount
+                            activeCount = activeCount,
+                            isPaused = false
                         )
                     }
                 }
@@ -1237,9 +1263,10 @@ class TransferManager(
             ?: (payload["ipAddress"] as? String)
             ?: socket.inetAddress?.hostAddress
             ?: "127.0.0.1"
-        val senderPort = (payload["senderPort"] as? Number)?.toInt()
+        val rawSenderPort = (payload["senderPort"] as? Number)?.toInt()
             ?: (payload["port"] as? Number)?.toInt()
             ?: ProtocolConstants.DEFAULT_PORT
+        val senderPort = if (SecurityValidator.isValidPort(rawSenderPort)) rawSenderPort else ProtocolConstants.DEFAULT_PORT
         val totalBytes = (payload["totalBytes"] as? Number)?.toLong()
             ?: (payload["totalSize"] as? Number)?.toLong()
             ?: 0L
@@ -1309,9 +1336,16 @@ class TransferManager(
             )
         }
 
-        sessionPeerEndpoints[sessionId] = senderIp to senderPort
+        val peerEndpoint = PeerEndpointSecurity(
+            host = senderIp,
+            port = senderPort,
+            peerId = message.senderId,
+            useTls = settings.tlsPreferred && (pairedPeer?.tlsSupported == true),
+            certFingerprint = pairedPeer?.certFingerprint
+        )
+        sessionPeerEndpoints[sessionId] = peerEndpoint
         request.files.forEach { fileMeta ->
-            activeTransferPeers[fileMeta.fileId] = senderIp to senderPort
+            activeTransferPeers[fileMeta.fileId] = peerEndpoint
         }
 
         val approvalDeferred = CompletableDeferred<ProtocolMessage>()
@@ -1608,7 +1642,16 @@ class TransferManager(
                     throw IllegalStateException("Transfer cancelled")
                 }
 
-                val frameResult = FileStreamFraming.readNextFrame(input, buffer)
+                val frameResult = try {
+                    FileStreamFraming.readNextFrame(input, buffer)
+                } catch (timeoutEx: SocketTimeoutException) {
+                    if (transferPauseFlags[fileMetadata.fileId] == true &&
+                        transferCancellationFlags[fileMetadata.fileId] != true
+                    ) {
+                        continue
+                    }
+                    throw timeoutEx
+                }
                 when (frameResult) {
                     is FileStreamFraming.FrameReadResult.Chunk -> {
                         if (!SecurityValidator.isFileSizeAllowed(receivedBytes + frameResult.length, settings.maxAcceptedFileSizeMb)) {
@@ -1668,12 +1711,13 @@ class TransferManager(
                                     it.status == TransferStatus.ACTIVE || (it.status == TransferStatus.PENDING && !it.isPaused)
                                 }
                                 notificationHelper.showTransferProgress(
-                                    notificationId = fileMetadata.fileId.hashCode(),
+                                    notificationId = TransferNotificationHelper.progressNotificationId(fileMetadata.fileId),
                                     transferId = fileMetadata.fileId,
                                     fileName = fileMetadata.fileName,
                                     progressPercent = (progress * 100).toInt(),
                                     speedStr = speedStr,
-                                    activeCount = activeCount
+                                    activeCount = activeCount,
+                                    isPaused = false
                                 )
                             }
                         }
@@ -1759,7 +1803,8 @@ class TransferManager(
                                 val finalPath = storageManager.finalizeReceivedFile(
                                     tempFile = tempFile,
                                     destinationFile = destFile,
-                                    mimeType = fileMetadata.mimeType
+                                    mimeType = fileMetadata.mimeType,
+                                    relativePath = fileMetadata.relativePath
                                 ) ?: throw IllegalStateException("Could not save to ${destFile.name}")
 
                                 storageManager.getTempMetaFile(fileMetadata.fileId).delete()
@@ -1822,10 +1867,11 @@ class TransferManager(
 
                                 if (settings.showNotifications && settings.notifyTransferComplete) {
                                     notificationHelper.showTransferComplete(
-                                        notificationId = fileMetadata.fileId.hashCode(),
+                                        notificationId = TransferNotificationHelper.progressNotificationId(fileMetadata.fileId),
                                         fileName = destFile.name,
                                         totalSize = TransferItem.formatBytes(fileMetadata.fileSize),
-                                        isSend = false
+                                        isSend = false,
+                                        remainingActiveCount = remainingActiveNotificationCount(fileMetadata.fileId)
                                     )
                                 }
 
@@ -1937,11 +1983,12 @@ class TransferManager(
                 )
                 if (settings.showNotifications && settings.notifyTransferComplete) {
                     notificationHelper.showTransferFailed(
-                        notificationId = fileMetadata.fileId.hashCode(),
+                        notificationId = TransferNotificationHelper.progressNotificationId(fileMetadata.fileId),
                         transferId = fileMetadata.fileId,
                         fileName = fileMetadata.fileName,
                         reason = reason,
-                        canRetry = false
+                        canRetry = false,
+                        remainingActiveCount = remainingActiveNotificationCount(fileMetadata.fileId)
                     )
                 }
             }
@@ -2062,12 +2109,27 @@ class TransferManager(
     private fun notifyPeerTransferControl(transferId: String, type: ProtocolMessageType) {
         val peer = activeTransferPeers[transferId] ?: return
         scope.launch {
+            val pairedPeer = if (!peer.peerId.isNullOrBlank()) {
+                try { pairedDeviceRepository.getPairedDevice(peer.peerId) } catch (_: Exception) { null }
+            } else null
+            val settings = settingsRepository.settings.value
+            val useTls = settings.tlsPreferred && (peer.useTls || pairedPeer?.tlsSupported == true)
+            val certFp = peer.certFingerprint ?: pairedPeer?.certFingerprint
             val msg = ProtocolMessage(
+                version = ProtocolConstants.PREFERRED_VERSION,
                 type = type,
                 senderId = myDeviceIdProvider(),
+                receiverId = peer.peerId ?: "",
                 payload = mapOf("fileId" to transferId)
             )
-            client.sendOneWay(peer.first, peer.second, msg, timeoutMs = 4_000)
+            client.sendOneWay(
+                host = peer.host,
+                port = peer.port,
+                message = msg,
+                timeoutMs = 4_000,
+                useTls = useTls,
+                expectedCertFingerprint = certFp
+            )
         }
     }
 
@@ -2106,6 +2168,7 @@ class TransferManager(
             updateTransferItem(fileId) {
                 it.copy(status = TransferStatus.CANCELLED, errorMessage = "Cancelled by peer", speed = "Cancelled")
             }
+            notificationHelper.cancelNotification(TransferNotificationHelper.progressNotificationId(fileId))
             if (existing != null) {
                 scope.launch {
                     persistCancelled(existing, "Cancelled by peer")
@@ -2117,10 +2180,28 @@ class TransferManager(
 
     fun pauseTransfer(transferId: String) {
         transferPauseFlags[transferId] = true
+        var pausedItem: TransferItem? = null
         updateTransferItem(transferId) {
             val updated = it.copy(status = TransferStatus.PENDING, isPaused = true, speed = "Paused")
+            pausedItem = updated
             scope.launch { persistActiveStateEntity(updated) }
             updated
+        }
+        val liveSettings = settingsRepository.settings.value
+        val itemSnapshot = pausedItem
+        if (itemSnapshot != null && liveSettings.showNotifications && liveSettings.notifyTransferProgress) {
+            val activeCount = _activeTransfers.value.count {
+                it.status == TransferStatus.ACTIVE || (it.status == TransferStatus.PENDING && !it.isPaused)
+            }
+            notificationHelper.showTransferProgress(
+                notificationId = TransferNotificationHelper.progressNotificationId(transferId),
+                transferId = transferId,
+                fileName = itemSnapshot.fileName,
+                progressPercent = (itemSnapshot.progress * 100).toInt(),
+                speedStr = "Paused",
+                activeCount = activeCount,
+                isPaused = true
+            )
         }
         notifyPeerTransferControl(transferId, ProtocolMessageType.TRANSFER_PAUSED)
     }
@@ -2152,10 +2233,34 @@ class TransferManager(
             }
             return
         }
+        val socketActive = activeTransferSockets[transferId] != null
+        val resumeLabel = when {
+            socketActive -> "Resuming…"
+            activeItem?.direction == TransferDirection.RECEIVE -> "Waiting for sender to reconnect…"
+            else -> "Waiting in queue…"
+        }
+        var resumedItem: TransferItem? = null
         updateTransferItem(transferId) {
-            val updated = it.copy(status = TransferStatus.ACTIVE, isPaused = false, speed = "Resuming…")
+            val updated = it.copy(status = TransferStatus.ACTIVE, isPaused = false, speed = resumeLabel)
+            resumedItem = updated
             scope.launch { persistActiveStateEntity(updated) }
             updated
+        }
+        val liveSettings = settingsRepository.settings.value
+        val itemSnapshot = resumedItem
+        if (itemSnapshot != null && liveSettings.showNotifications && liveSettings.notifyTransferProgress) {
+            val activeCount = _activeTransfers.value.count {
+                it.status == TransferStatus.ACTIVE || (it.status == TransferStatus.PENDING && !it.isPaused)
+            }
+            notificationHelper.showTransferProgress(
+                notificationId = TransferNotificationHelper.progressNotificationId(transferId),
+                transferId = transferId,
+                fileName = itemSnapshot.fileName,
+                progressPercent = (itemSnapshot.progress * 100).toInt(),
+                speedStr = resumeLabel,
+                activeCount = activeCount,
+                isPaused = false
+            )
         }
         notifyPeerTransferControl(transferId, ProtocolMessageType.TRANSFER_RESUMED)
     }
@@ -2265,7 +2370,7 @@ class TransferManager(
         updateTransferItem(transferId) {
             it.copy(status = TransferStatus.CANCELLED, errorMessage = "Cancelled by user", speed = "Cancelled")
         }
-        notificationHelper.cancelNotification(transferId.hashCode())
+        notificationHelper.cancelNotification(TransferNotificationHelper.progressNotificationId(transferId))
         if (existing != null) {
             scope.launch {
                 persistCancelled(existing, "Cancelled by user")
@@ -2408,7 +2513,7 @@ class TransferManager(
         updateTransferItem(transferId) {
             it.copy(status = TransferStatus.CANCELLED, errorMessage = reason, speed = "Cancelled")
         }
-        notificationHelper.cancelNotification(transferId.hashCode())
+        notificationHelper.cancelNotification(TransferNotificationHelper.progressNotificationId(transferId))
         scope.launch {
             if (existing != null) {
                 persistCancelled(existing, reason)

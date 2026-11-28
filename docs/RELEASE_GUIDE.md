@@ -59,7 +59,7 @@ Expected output paths:
 - Release APK: `app/build/outputs/apk/release/app-release.apk`
 - Release AAB: `app/build/outputs/bundle/release/app-release.aab`
 
-For store release optimization, `app/proguard-rules.pro` preserves Room entities/DAOs, protocol & error models, Glance widgets, AndroidX SplashScreen, ZXing, and Coroutines. Enable `isMinifyEnabled = true` and `isShrinkResources = true` in the `release` buildType after testing minified release builds on physical Android hardware.
+R8 code shrinking and resource shrinking (`isMinifyEnabled = true`, `isShrinkResources = true`) are enabled by default for `release` builds in `app/build.gradle.kts`, governed by `app/proguard-rules.pro` (preserving Room entities/DAOs, Kotlin Serialization protocol & error models, Glance widgets, AndroidX SplashScreen, CameraX, ZXing, and Coroutines). Verify the mapping file (`app/build/outputs/mapping/release/mapping.txt`) and physical device behavior before rolling out to production.
 
 ---
 

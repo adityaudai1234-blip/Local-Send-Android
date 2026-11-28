@@ -260,7 +260,7 @@ class PairingManager(
                         )
 
                         pairedDeviceRepository.savePairedDevice(pairedDevice, peerToken)
-                        connectionManager.setConnectionState(pairedDevice.id, ConnectionState.Connected)
+                        connectionManager.registerConnectedDevice(pairedDevice)
                         _pairingResult.value = PairingResult.Success(pairedDevice)
                     }
                     ProtocolMessageType.PAIRING_REJECTED -> {
@@ -395,7 +395,7 @@ class PairingManager(
         )
 
         pairedDeviceRepository.savePairedDevice(newPairedDevice, mutualAuthToken)
-        connectionManager.setConnectionState(newPairedDevice.id, ConnectionState.Connected)
+        connectionManager.registerConnectedDevice(newPairedDevice)
 
         _activeSession.update {
             it?.copy(remainingSeconds = 0, status = "Successfully paired with $peerAlias!")
