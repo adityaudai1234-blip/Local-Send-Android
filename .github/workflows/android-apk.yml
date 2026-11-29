@@ -1,0 +1,383 @@
+name: Android APK Build & Release
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    tags:
+      - "v*"
+  pull_request:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  build-apk:
+    name: Build & Validate Android APK
+    runs-on: ubuntu-latest
+    outputs:
+      app_name: ${{ steps.build_meta.outputs.app_name }}
+      application_id: ${{ steps.build_meta.outputs.application_id }}
+      version_name: ${{ steps.build_meta.outputs.version_name }}
+      version_code: ${{ steps.build_meta.outputs.version_code }}
+      build_date: ${{ steps.build_meta.outputs.build_date }}
+      release_built: ${{ steps.release_build.outputs.release_built }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "21"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Configure Gradle caching
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: ${{ github.ref != 'refs/heads/main' && github.ref != 'refs/heads/master' }}
+
+      - name: Make Gradle wrapper executable and validate configuration
+        shell: bash
+        run: |
+          if [ ! -f ./gradlew ] || [ ! -f ./gradle/wrapper/gradle-wrapper.jar ]; then
+            WRAPPER_VER=$(sed -n 's/.*gradle-\([0-9.]*\)-.*\.zip.*/\1/p' gradle/wrapper/gradle-wrapper.properties | head -n 1)
+            echo "Bootstrapping Gradle wrapper (${WRAPPER_VER:-9.3.1}) for CI..."
+            gradle wrapper --gradle-version "${WRAPPER_VER:-9.3.1}" --distribution-type bin --no-daemon
+          fi
+          chmod +x ./gradlew
+          ./gradlew --version
+          ./gradlew :app:help --stacktrace
+
+      - name: Prepare debug keystore for CI build
+        id: debug_ks
+        shell: bash
+        run: |
+          if [ ! -f debug.keystore ]; then
+            echo "created_temp_debug_ks=true" >> "$GITHUB_OUTPUT"
+            if [ -f debug.keystore.base64 ]; then
+              base64 --decode debug.keystore.base64 > debug.keystore
+            else
+              keytool -genkeypair -v \
+                -keystore debug.keystore \
+                -storepass android \
+                -keypass android \
+                -alias androiddebugkey \
+                -keyalg RSA \
+                -keysize 2048 \
+                -validity 10000 \
+                -dname "CN=Android Debug,O=Android,C=US" >/dev/null 2>&1
+            fi
+          else
+            echo "created_temp_debug_ks=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build Debug APK (:app:assembleDebug)
+        shell: bash
+        run: |
+          ./gradlew :app:assembleDebug --stacktrace
+
+      - name: Locate & validate Debug APK and extract build metadata
+        id: build_meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          DEBUG_APK="app/build/outputs/apk/debug/app-debug.apk"
+          METADATA_JSON="app/build/outputs/apk/debug/output-metadata.json"
+
+          if [ ! -f "$DEBUG_APK" ]; then
+            echo "::error::Expected Debug APK not found at $DEBUG_APK"
+            exit 1
+          fi
+          if [ ! -s "$DEBUG_APK" ]; then
+            echo "::error::Generated Debug APK at $DEBUG_APK is empty (0 bytes)"
+            exit 1
+          fi
+
+          # Verify ZIP/APK archive structure (manifest, resources, dex)
+          if command -v unzip >/dev/null 2>&1; then
+            unzip -tq "$DEBUG_APK" >/dev/null
+            APK_LIST=$(unzip -Z1 "$DEBUG_APK")
+            echo "$APK_LIST" | grep -q '^AndroidManifest\.xml$' || {
+              echo "::error::Invalid APK structure: missing AndroidManifest.xml"
+              exit 1
+            }
+            echo "$APK_LIST" | grep -q '^classes.*\.dex$' || {
+              echo "::error::Invalid APK structure: missing compiled DEX classes"
+              exit 1
+            }
+          fi
+
+          AAPT2_BIN=$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -maxdepth 2 -name aapt2 2>/dev/null | sort -V | tail -n 1 || true)
+          APKSIGNER_BIN=$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -maxdepth 2 -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)
+
+          APP_NAME=$(sed -n 's/.*name="app_name">\([^<]*\)<.*/\1/p' app/src/main/res/values/strings.xml | head -n 1)
+          APP_ID=$(python3 -c 'import json; print(json.load(open("'"$METADATA_JSON"'"))["applicationId"])')
+          VER_NAME=$(python3 -c 'import json; print(json.load(open("'"$METADATA_JSON"'"))["elements"][0]["versionName"])')
+          VER_CODE=$(python3 -c 'import json; print(json.load(open("'"$METADATA_JSON"'"))["elements"][0]["versionCode"])')
+
+          if [ -z "$APP_ID" ] || [ -z "$VER_NAME" ] || [ -z "$VER_CODE" ]; then
+            echo "::error::Missing required APK metadata in $METADATA_JSON"
+            exit 1
+          fi
+
+          if [ -n "$AAPT2_BIN" ]; then
+            BADGING=$("$AAPT2_BIN" dump badging "$DEBUG_APK")
+            BADGE_PKG=$(echo "$BADGING" | sed -n "s/.*package: name='\([^']*\)'.*/\1/p" | head -n 1)
+            if [ "$BADGE_PKG" != "$APP_ID" ]; then
+              echo "::error::APK package mismatch: expected '$APP_ID', got '$BADGE_PKG'"
+              exit 1
+            fi
+          fi
+
+          if [ -n "$APKSIGNER_BIN" ]; then
+            "$APKSIGNER_BIN" verify "$DEBUG_APK"
+          fi
+
+          BUILD_DATE=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+          echo "app_name=${APP_NAME:-LocalDrop}" >> "$GITHUB_OUTPUT"
+          echo "application_id=$APP_ID" >> "$GITHUB_OUTPUT"
+          echo "version_name=$VER_NAME" >> "$GITHUB_OUTPUT"
+          echo "version_code=$VER_CODE" >> "$GITHUB_OUTPUT"
+          echo "build_date=$BUILD_DATE" >> "$GITHUB_OUTPUT"
+
+      - name: Check release signing secrets & build signed Release APK (if configured)
+        id: release_build
+        shell: bash
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS_IN: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set +x
+          set -euo pipefail
+
+          if [ -z "${KEYSTORE_B64}" ] || [ -z "${STORE_PASS}" ] || [ -z "${KEY_ALIAS_IN}" ] || [ -z "${KEY_PASS}" ]; then
+            echo "Release signing secrets are not fully configured; skipping signed Release APK build."
+            echo "release_built=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          TEMP_KS="${RUNNER_TEMP}/release-upload-keystore.jks"
+          trap 'rm -f "$TEMP_KS"' EXIT
+
+          printf '%s' "$KEYSTORE_B64" | tr -d '[:space:]' | base64 --decode > "$TEMP_KS"
+          chmod 600 "$TEMP_KS"
+
+          # Validate decoded keystore without exposing secrets
+          if ! keytool -list -keystore "$TEMP_KS" -storepass "$STORE_PASS" >/dev/null 2>&1; then
+            echo "::error::Failed to open decoded release keystore with ANDROID_KEYSTORE_PASSWORD"
+            exit 1
+          fi
+
+          # Preserve app/build.gradle.kts (keyAlias = "upload"): if the decoded keystore uses a
+          # different alias specified in ANDROID_KEY_ALIAS, clone/rename it on the temporary copy.
+          if ! keytool -list -keystore "$TEMP_KS" -storepass "$STORE_PASS" -alias "upload" >/dev/null 2>&1; then
+            if keytool -list -keystore "$TEMP_KS" -storepass "$STORE_PASS" -alias "$KEY_ALIAS_IN" >/dev/null 2>&1; then
+              keytool -changealias \
+                -keystore "$TEMP_KS" \
+                -storepass "$STORE_PASS" \
+                -alias "$KEY_ALIAS_IN" \
+                -destalias "upload" \
+                -keypass "$KEY_PASS" >/dev/null 2>&1
+            else
+              echo "::error::Configured ANDROID_KEY_ALIAS does not exist in decoded keystore"
+              exit 1
+            fi
+          fi
+
+          export KEYSTORE_PATH="$TEMP_KS"
+          export STORE_PASSWORD="$STORE_PASS"
+          export KEY_PASSWORD="$KEY_PASS"
+
+          ./gradlew :app:assembleRelease --stacktrace
+
+          RELEASE_APK="app/build/outputs/apk/release/app-release.apk"
+          RELEASE_META="app/build/outputs/apk/release/output-metadata.json"
+
+          if [ ! -s "$RELEASE_APK" ] || [ ! -f "$RELEASE_META" ]; then
+            echo "::error::Signed Release APK missing or empty at $RELEASE_APK"
+            exit 1
+          fi
+
+          if command -v unzip >/dev/null 2>&1; then
+            unzip -tq "$RELEASE_APK" >/dev/null
+          fi
+
+          AAPT2_BIN=$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -maxdepth 2 -name aapt2 2>/dev/null | sort -V | tail -n 1 || true)
+          APKSIGNER_BIN=$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -maxdepth 2 -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)
+
+          if [ -n "$AAPT2_BIN" ]; then
+            REL_PKG=$("$AAPT2_BIN" dump badging "$RELEASE_APK" | sed -n "s/.*package: name='\([^']*\)'.*/\1/p" | head -n 1)
+            if [ "$REL_PKG" != "${{ steps.build_meta.outputs.application_id }}" ]; then
+              echo "::error::Release APK application ID mismatch: '$REL_PKG'"
+              exit 1
+            fi
+          fi
+
+          if [ -n "$APKSIGNER_BIN" ]; then
+            "$APKSIGNER_BIN" verify "$RELEASE_APK"
+          else
+            jarsigner -verify "$RELEASE_APK" >/dev/null
+          fi
+
+          echo "release_built=true" >> "$GITHUB_OUTPUT"
+
+      - name: Clean up temporary signing files
+        if: always()
+        shell: bash
+        run: |
+          rm -f "${RUNNER_TEMP}/release-upload-keystore.jks"
+          if [ "${{ steps.debug_ks.outputs.created_temp_debug_ks }}" = "true" ]; then
+            rm -f debug.keystore
+          fi
+
+      - name: Stage APK artifact and build metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+          STAGE_DIR="${RUNNER_TEMP}/apk-artifact"
+          rm -rf "$STAGE_DIR"
+          mkdir -p "$STAGE_DIR"
+
+          cp "app/build/outputs/apk/debug/app-debug.apk" "$STAGE_DIR/app-debug.apk"
+
+          if [ "${{ steps.release_build.outputs.release_built }}" = "true" ] && [ -f "app/build/outputs/apk/release/app-release.apk" ]; then
+            cp "app/build/outputs/apk/release/app-release.apk" "$STAGE_DIR/app-release.apk"
+            BUILD_TYPE="debug, release (signed)"
+          else
+            BUILD_TYPE="debug"
+          fi
+
+          cat > "$STAGE_DIR/BUILD_INFO.txt" <<EOF
+          Application Name: ${{ steps.build_meta.outputs.app_name }}
+          Application ID: ${{ steps.build_meta.outputs.application_id }}
+          Version Name: ${{ steps.build_meta.outputs.version_name }}
+          Version Code: ${{ steps.build_meta.outputs.version_code }}
+          Build Type: $BUILD_TYPE
+          Git Commit SHA: ${{ github.sha }}
+          Build Date (UTC): ${{ steps.build_meta.outputs.build_date }}
+          Build Status: success
+          Artifact Name: LocalSend-Android-APK
+          EOF
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: LocalSend-Android-APK
+          path: ${{ runner.temp }}/apk-artifact/
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Write GitHub Actions build summary
+        if: always()
+        shell: bash
+        run: |
+          if [ "${{ job.status }}" = "success" ]; then
+            STATUS_LABEL="Success"
+          else
+            STATUS_LABEL="Failed (${{ job.status }})"
+          fi
+          if [ "${{ steps.release_build.outputs.release_built }}" = "true" ]; then
+            BUILD_TYPES="debug + signed release"
+          else
+            BUILD_TYPES="debug"
+          fi
+          {
+            echo "## Android APK Build Summary"
+            echo ""
+            echo "| Property | Value |"
+            echo "|---|---|"
+            echo "| **Application Name** | ${{ steps.build_meta.outputs.app_name || 'LocalDrop' }} |"
+            echo "| **Application ID** | \`${{ steps.build_meta.outputs.application_id || 'com.aistudio.localdrop.wzkp' }}\` |"
+            echo "| **Version Name** | \`${{ steps.build_meta.outputs.version_name || 'N/A' }}\` |"
+            echo "| **Version Code** | \`${{ steps.build_meta.outputs.version_code || 'N/A' }}\` |"
+            echo "| **Build Type** | ${BUILD_TYPES} |"
+            echo "| **Git Commit SHA** | \`${{ github.sha }}\` |"
+            echo "| **Build Date (UTC)** | ${{ steps.build_meta.outputs.build_date || 'N/A' }} |"
+            echo "| **Build Status** | **${STATUS_LABEL}** |"
+            echo "| **APK Artifact Name** | \`LocalSend-Android-APK\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  publish-release:
+    name: Publish Signed GitHub Release
+    needs: build-apk
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Verify release signing succeeded
+        shell: bash
+        run: |
+          if [ "${{ needs.build-apk.outputs.release_built }}" != "true" ]; then
+            echo "::error::Cannot publish GitHub Release '${{ github.ref_name }}' without signed Release APK. Configure repository secrets ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, and ANDROID_KEY_PASSWORD first."
+            exit 1
+          fi
+
+      - name: Download built APK artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: LocalSend-Android-APK
+          path: ${{ runner.temp }}/release-assets
+
+      - name: Prepare and validate release asset
+        id: asset
+        shell: bash
+        run: |
+          set -euo pipefail
+          SRC_APK="${{ runner.temp }}/release-assets/app-release.apk"
+          if [ ! -s "$SRC_APK" ]; then
+            echo "::error::Signed app-release.apk missing from LocalSend-Android-APK artifact"
+            exit 1
+          fi
+          TAG_NAME="${{ github.ref_name }}"
+          DEST_APK="${{ runner.temp }}/release-assets/LocalDrop-${TAG_NAME}-release.apk"
+          mv "$SRC_APK" "$DEST_APK"
+          sha256sum "$DEST_APK" | awk '{print $1 "  " "LocalDrop-'"${TAG_NAME}"'-release.apk"}' > "${DEST_APK}.sha256"
+          echo "apk_path=$DEST_APK" >> "$GITHUB_OUTPUT"
+          echo "sha_path=${DEST_APK}.sha256" >> "$GITHUB_OUTPUT"
+
+      - name: Create GitHub Release and attach APK
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG_NAME="${{ github.ref_name }}"
+          NOTES=$(cat <<EOF
+          ### ${{ needs.build-apk.outputs.app_name }} ${TAG_NAME}
+
+          - **Application ID:** \`${{ needs.build-apk.outputs.application_id }}\`
+          - **Version Name:** \`${{ needs.build_apk.outputs.version_name }}\`
+          - **Version Code:** \`${{ needs.build_apk.outputs.version_code }}\`
+          - **Commit SHA:** \`${{ github.sha }}\`
+          - **Build Date (UTC):** ${{ needs.build-apk.outputs.build_date }}
+          EOF
+          )
+
+          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+            gh release upload "$TAG_NAME" "${{ steps.asset.outputs.apk_path }}" "${{ steps.asset.outputs.sha_path }}" --clobber
+            gh release edit "$TAG_NAME" --notes "$NOTES"
+          else
+            gh release create "$TAG_NAME" \
+              "${{ steps.asset.outputs.apk_path }}" \
+              "${{ steps.asset.outputs.sha_path }}" \
+              --title "${{ needs.build_apk.outputs.app_name }} ${TAG_NAME}" \
+              --notes "$NOTES"
+          fi

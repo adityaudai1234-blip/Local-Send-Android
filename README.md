@@ -52,3 +52,63 @@ gradle :app:assembleRelease :app:bundleRelease
 ```
 
 See [`docs/RELEASE_GUIDE.md`](docs/RELEASE_GUIDE.md) for signing keystore configuration and release verification steps.
+
+---
+
+## Automatic APK Builds with GitHub Actions
+
+**Workflow file:** [`.github/workflows/android-apk.yml`](.github/workflows/android-apk.yml)
+
+GitHub Actions automatically builds and validates Android APKs for the `:app` module on every push to `main` or `master`, on pull requests targeting `main` or `master`, when triggered manually, or when pushing a `v*` version tag.
+
+### 1. Push Code to GitHub
+```bash
+git add .
+git commit -m "Update Android application"
+git push origin main
+```
+*(Or push to `master` if that is your default branch.)*
+
+### 2. Open the Actions Tab
+Open your GitHub repository in a browser and click the **Actions** tab near the top navigation bar. Select **Android APK Build & Release** in the left sidebar.
+
+### 3. Find the Latest Successful Build
+Locate the most recent workflow run marked with a green checkmark (`Build & Validate Android APK`), and click its title to open the run summary. The summary table shows the Application Name (`LocalDrop`), Application ID (`com.aistudio.localdrop.wzkp`), Version Name, Version Code, Build Type, and Commit SHA.
+
+### 4. Download the APK Artifact
+Scroll to the bottom of the successful workflow run page under **Artifacts** and click **`LocalSend-Android-APK`** (retained for 14 days). Extract the downloaded `.zip` archive to get `app-debug.apk` (plus `app-release.apk` if signing secrets are configured) and `BUILD_INFO.txt`.
+
+### 5. Run the Workflow Manually
+1. Go to **Actions → Android APK Build & Release**.
+2. Click **Run workflow** on the right.
+3. Choose the target branch and click **Run workflow**.
+
+### 6. Configure Release Signing Secrets (Optional for Debug, Required for Releases)
+Debug APK builds require **no secrets**. To enable signed Release APKs (`:app:assembleRelease`) and automatic tagged GitHub Releases:
+
+Encode your `.jks` upload keystore to Base64 locally (never commit the `.jks` file):
+```bash
+base64 -w 0 my-upload-key.jks
+```
+*(On macOS use `base64 -i my-upload-key.jks | pbcopy`.)*
+
+Add these four secrets under **Repository → Settings → Secrets and variables → Actions → New repository secret**:
+
+| Secret Name | Description |
+|---|---|
+| `ANDROID_KEYSTORE_BASE64` | Single-line Base64 string of your `.jks` upload keystore |
+| `ANDROID_KEYSTORE_PASSWORD` | Password for the upload keystore |
+| `ANDROID_KEY_ALIAS` | Key alias inside the keystore (e.g. `upload`) |
+| `ANDROID_KEY_PASSWORD` | Password for that key alias |
+
+### 7. Create a Version Tag for Automatic GitHub Releases
+Once all four signing secrets are configured, push a semantic version tag starting with `v`:
+```bash
+git tag v2.2.0
+git push origin v2.2.0
+```
+GitHub Actions will build and verify the signed Release APK and publish a GitHub Release tagged `v2.2.0` (if signing secrets are missing, the release publishing job fails safely without publishing an unsigned APK).
+
+### 8. Download APKs from GitHub Releases
+Open your repository's **Releases** page on GitHub (right sidebar → **Releases**), choose the desired version tag, and download **`LocalDrop-<tag>-release.apk`** along with its `.sha256` checksum under **Assets**.
+
