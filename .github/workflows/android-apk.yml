@@ -42,35 +42,129 @@ jobs:
           distribution: "temurin"
           java-version: "21"
 
-      - name: Set up Android SDK and accept licenses
+      - name: Discover Android SDK & install missing packages
         shell: bash
         run: |
           set -euo pipefail
-          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
-          if [ ! -d "$SDK_DIR" ]; then
-            echo "::error::Android SDK directory not found on runner: $SDK_DIR"
+
+          SDK_DIR=""
+          SDKMANAGER_BIN=""
+          CANDIDATE_ROOTS=()
+
+          for candidate in "${ANDROID_HOME:-}" "${ANDROID_SDK_ROOT:-}" "/usr/local/lib/android/sdk"; do
+            if [ -n "$candidate" ]; then
+              duplicate=false
+              for existing in "${CANDIDATE_ROOTS[@]:-}"; do
+                if [ "$existing" = "$candidate" ]; then
+                  duplicate=true
+                  break
+                fi
+              done
+              if [ "$duplicate" = false ]; then
+                CANDIDATE_ROOTS+=("$candidate")
+              fi
+            fi
+          done
+
+          # 1. Check if sdkmanager is already available on PATH
+          if command -v sdkmanager >/dev/null 2>&1; then
+            PATH_BIN="$(command -v sdkmanager)"
+            RESOLVED_BIN="$(readlink -f "$PATH_BIN" 2>/dev/null || echo "$PATH_BIN")"
+            for check_bin in "$PATH_BIN" "$RESOLVED_BIN"; do
+              for root in "${CANDIDATE_ROOTS[@]}"; do
+                case "$check_bin" in
+                  "$root"/*)
+                    SDKMANAGER_BIN="$check_bin"
+                    SDK_DIR="$root"
+                    break 2
+                    ;;
+                esac
+              done
+            done
+            if [ -z "$SDK_DIR" ]; then
+              case "$RESOLVED_BIN" in
+                */cmdline-tools/*/bin/sdkmanager)
+                  SDKMANAGER_BIN="$RESOLVED_BIN"
+                  SDK_DIR="$(dirname "$(dirname "$(dirname "$(dirname "$RESOLVED_BIN")")")")"
+                  ;;
+              esac
+            fi
+          fi
+
+          # 2. Otherwise search candidate SDK roots for cmdline-tools/*/bin/sdkmanager
+          if [ -z "$SDKMANAGER_BIN" ]; then
+            for root in "${CANDIDATE_ROOTS[@]}"; do
+              if [ ! -d "$root" ]; then
+                continue
+              fi
+
+              if [ -d "$root/cmdline-tools" ]; then
+                FOUND_BIN=$(find -L "$root/cmdline-tools" -maxdepth 4 \( -type f -o -type l \) -name sdkmanager 2>/dev/null | sort -V | tail -n 1 || true)
+                if [ -n "$FOUND_BIN" ] && [ -x "$FOUND_BIN" ]; then
+                  SDKMANAGER_BIN="$FOUND_BIN"
+                  SDK_DIR="$root"
+                  break
+                fi
+              fi
+            done
+          fi
+
+          # 3. Print clear diagnostics and fail if sdkmanager could not be located
+          if [ -z "$SDKMANAGER_BIN" ] || [ -z "$SDK_DIR" ] || [ ! -d "$SDK_DIR" ]; then
+            echo "Diagnostic: PATH=$PATH"
+            echo "Diagnostic: ANDROID_HOME=${ANDROID_HOME:-<unset>}"
+            echo "Diagnostic: ANDROID_SDK_ROOT=${ANDROID_SDK_ROOT:-<unset>}"
+            for root in "${CANDIDATE_ROOTS[@]}"; do
+              if [ -d "$root" ]; then
+                echo "Contents of $root:"
+                ls -la "$root" || true
+                if [ -d "$root/cmdline-tools" ]; then
+                  echo "Structure under $root/cmdline-tools:"
+                  find -L "$root/cmdline-tools" -maxdepth 4 2>/dev/null || true
+                fi
+              else
+                echo "Candidate SDK directory does not exist: $root"
+              fi
+            done
+            echo "::error::sdkmanager not found on PATH or under ANDROID_HOME, ANDROID_SDK_ROOT, or /usr/local/lib/android/sdk (cmdline-tools/*/bin/sdkmanager)."
             exit 1
           fi
 
-          CMDLINE_BIN=$(find "$SDK_DIR/cmdline-tools" -maxdepth 2 -type f -name sdkmanager 2>/dev/null | sort -V | tail -n 1 | xargs -r dirname || true)
-          if [ -z "$CMDLINE_BIN" ]; then
-            echo "::error::sdkmanager not found under $SDK_DIR/cmdline-tools"
-            exit 1
-          fi
+          CMDLINE_BIN="$(dirname "$SDKMANAGER_BIN")"
+          echo "Discovered Android SDK at: $SDK_DIR"
+          echo "Discovered sdkmanager at: $SDKMANAGER_BIN"
 
           echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
           echo "$CMDLINE_BIN" >> "$GITHUB_PATH"
           echo "$SDK_DIR/platform-tools" >> "$GITHUB_PATH"
+
+          export ANDROID_HOME="$SDK_DIR"
+          export ANDROID_SDK_ROOT="$SDK_DIR"
           export PATH="$CMDLINE_BIN:$SDK_DIR/platform-tools:$PATH"
 
-          # Accept SDK licenses without failing on SIGPIPE from 'yes'
+          # Accept SDK licenses safely without failing on SIGPIPE from 'yes'
           set +o pipefail
-          yes | sdkmanager --licenses >/dev/null
+          yes | "$SDKMANAGER_BIN" --sdk_root="$SDK_DIR" --licenses >/dev/null
           set -o pipefail
 
-          # Install only packages required by this project (avoids obsolete 'tools' package)
-          sdkmanager "platform-tools" "platforms;android-36.1" "build-tools;36.0.0"
+          # Install only missing packages required by this project (never obsolete 'tools')
+          INSTALLED_LIST="$("$SDKMANAGER_BIN" --sdk_root="$SDK_DIR" --list_installed 2>/dev/null | awk -F'|' '{gsub(/^[[:space:]]+|[[:space:]]+$/, "", $1); print $1}' || true)"
+          REQUIRED_PACKAGES=("platform-tools" "platforms;android-36.1" "build-tools;36.0.0")
+          MISSING_PACKAGES=()
+
+          for pkg in "${REQUIRED_PACKAGES[@]}"; do
+            if ! printf '%s\n' "$INSTALLED_LIST" | grep -qxF "$pkg"; then
+              MISSING_PACKAGES+=("$pkg")
+            fi
+          done
+
+          if [ "${#MISSING_PACKAGES[@]}" -gt 0 ]; then
+            echo "Installing missing Android SDK packages: ${MISSING_PACKAGES[*]}"
+            "$SDKMANAGER_BIN" --sdk_root="$SDK_DIR" "${MISSING_PACKAGES[@]}"
+          else
+            echo "All required Android SDK packages are already installed."
+          fi
 
       - name: Configure Gradle caching
         uses: gradle/actions/setup-gradle@v4
@@ -91,11 +185,16 @@ jobs:
       - name: Display Java, Gradle & Android SDK diagnostics
         shell: bash
         run: |
+          echo "ANDROID_HOME=${ANDROID_HOME:-}"
+          echo "ANDROID_SDK_ROOT=${ANDROID_SDK_ROOT:-}"
           java -version
           ./gradlew --version
-          echo "ANDROID_HOME=$ANDROID_HOME"
-          echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT"
-          sdkmanager --list_installed
+          command -v sdkmanager || true
+          find -L "${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools" -name sdkmanager -type f 2>/dev/null || true
+          if command -v sdkmanager >/dev/null 2>&1; then
+            sdkmanager --version
+            sdkmanager --list_installed
+          fi
 
       - name: Prepare debug keystore for CI build
         id: debug_ks
