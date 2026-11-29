@@ -42,8 +42,35 @@ jobs:
           distribution: "temurin"
           java-version: "21"
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Set up Android SDK and accept licenses
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [ ! -d "$SDK_DIR" ]; then
+            echo "::error::Android SDK directory not found on runner: $SDK_DIR"
+            exit 1
+          fi
+
+          CMDLINE_BIN=$(find "$SDK_DIR/cmdline-tools" -maxdepth 2 -type f -name sdkmanager 2>/dev/null | sort -V | tail -n 1 | xargs -r dirname || true)
+          if [ -z "$CMDLINE_BIN" ]; then
+            echo "::error::sdkmanager not found under $SDK_DIR/cmdline-tools"
+            exit 1
+          fi
+
+          echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
+          echo "$CMDLINE_BIN" >> "$GITHUB_PATH"
+          echo "$SDK_DIR/platform-tools" >> "$GITHUB_PATH"
+          export PATH="$CMDLINE_BIN:$SDK_DIR/platform-tools:$PATH"
+
+          # Accept SDK licenses without failing on SIGPIPE from 'yes'
+          set +o pipefail
+          yes | sdkmanager --licenses >/dev/null
+          set -o pipefail
+
+          # Install only packages required by this project (avoids obsolete 'tools' package)
+          sdkmanager "platform-tools" "platforms;android-36.1" "build-tools;36.0.0"
 
       - name: Configure Gradle caching
         uses: gradle/actions/setup-gradle@v4
@@ -59,8 +86,16 @@ jobs:
             gradle wrapper --gradle-version "${WRAPPER_VER:-9.3.1}" --distribution-type bin --no-daemon
           fi
           chmod +x ./gradlew
-          ./gradlew --version
           ./gradlew :app:help --stacktrace
+
+      - name: Display Java, Gradle & Android SDK diagnostics
+        shell: bash
+        run: |
+          java -version
+          ./gradlew --version
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT"
+          sdkmanager --list_installed
 
       - name: Prepare debug keystore for CI build
         id: debug_ks
