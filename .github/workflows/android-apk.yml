@@ -31,6 +31,7 @@ jobs:
       version_code: ${{ steps.build_meta.outputs.version_code }}
       build_date: ${{ steps.build_meta.outputs.build_date }}
       release_built: ${{ steps.release_build.outputs.release_built }}
+      release_apk_name: ${{ steps.release_build.outputs.release_apk_name }}
 
     steps:
       - name: Checkout repository
@@ -154,7 +155,7 @@ jobs:
           MISSING_PACKAGES=()
 
           for pkg in "${REQUIRED_PACKAGES[@]}"; do
-            if ! printf '%s\n' "$INSTALLED_LIST" | grep -qxF "$pkg"; then
+            if ! printf '%s\n' "$INSTALLED_LIST" | grep -Fx -- "$pkg" >/dev/null; then
               MISSING_PACKAGES+=("$pkg")
             fi
           done
@@ -174,8 +175,9 @@ jobs:
       - name: Make Gradle wrapper executable and validate configuration
         shell: bash
         run: |
+          set -euo pipefail
           if [ ! -f ./gradlew ] || [ ! -f ./gradle/wrapper/gradle-wrapper.jar ]; then
-            WRAPPER_VER=$(sed -n 's/.*gradle-\([0-9.]*\)-.*\.zip.*/\1/p' gradle/wrapper/gradle-wrapper.properties | head -n 1)
+            WRAPPER_VER=$(python3 -c 'import re; text = open("gradle/wrapper/gradle-wrapper.properties").read(); m = re.search(r"gradle-([0-9.]+)-", text); print(m.group(1) if m else "9.3.1")')
             echo "Bootstrapping Gradle wrapper (${WRAPPER_VER:-9.3.1}) for CI..."
             gradle wrapper --gradle-version "${WRAPPER_VER:-9.3.1}" --distribution-type bin --no-daemon
           fi
@@ -222,70 +224,159 @@ jobs:
       - name: Build Debug APK (:app:assembleDebug)
         shell: bash
         run: |
+          set -euo pipefail
+          rm -rf app/build/outputs/apk/debug
           ./gradlew :app:assembleDebug --stacktrace
 
-      - name: Locate & validate Debug APK and extract build metadata
+      - name: Discover & validate Debug APK and extract build metadata
         id: build_meta
         shell: bash
         run: |
           set -euo pipefail
-          DEBUG_APK="app/build/outputs/apk/debug/app-debug.apk"
-          METADATA_JSON="app/build/outputs/apk/debug/output-metadata.json"
 
-          if [ ! -f "$DEBUG_APK" ]; then
-            echo "::error::Expected Debug APK not found at $DEBUG_APK"
-            exit 1
-          fi
-          if [ ! -s "$DEBUG_APK" ]; then
-            echo "::error::Generated Debug APK at $DEBUG_APK is empty (0 bytes)"
-            exit 1
-          fi
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          VALIDATION_OUT=$(python3 - "$SDK_ROOT" <<'PY'
+          import json
+          import os
+          import pathlib
+          import re
+          import subprocess
+          import sys
+          import xml.etree.ElementTree as ET
+          import zipfile
 
-          # Verify ZIP/APK archive structure (manifest, resources, dex)
-          if command -v unzip >/dev/null 2>&1; then
-            unzip -tq "$DEBUG_APK" >/dev/null
-            APK_LIST=$(unzip -Z1 "$DEBUG_APK")
-            echo "$APK_LIST" | grep -q '^AndroidManifest\.xml$' || {
-              echo "::error::Invalid APK structure: missing AndroidManifest.xml"
-              exit 1
-            }
-            echo "$APK_LIST" | grep -q '^classes.*\.dex$' || {
-              echo "::error::Invalid APK structure: missing compiled DEX classes"
-              exit 1
-            }
-          fi
+          sdk_root = sys.argv[1] if len(sys.argv) > 1 else ""
+          search_roots = [
+              pathlib.Path("app/build/outputs/apk/debug"),
+              pathlib.Path("app/build/outputs/apk"),
+          ]
 
-          AAPT2_BIN=$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -maxdepth 2 -name aapt2 2>/dev/null | sort -V | tail -n 1 || true)
-          APKSIGNER_BIN=$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -maxdepth 2 -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)
+          def list_discovered_files():
+              found = []
+              base = pathlib.Path("app/build/outputs/apk")
+              if base.exists():
+                  for p in sorted(base.rglob("*")):
+                      if p.is_file():
+                          found.append(str(p))
+              return found
 
-          APP_NAME=$(sed -n 's/.*name="app_name">\([^<]*\)<.*/\1/p' app/src/main/res/values/strings.xml | head -n 1)
-          APP_ID=$(python3 -c 'import json; print(json.load(open("'"$METADATA_JSON"'"))["applicationId"])')
-          VER_NAME=$(python3 -c 'import json; print(json.load(open("'"$METADATA_JSON"'"))["elements"][0]["versionName"])')
-          VER_CODE=$(python3 -c 'import json; print(json.load(open("'"$METADATA_JSON"'"))["elements"][0]["versionCode"])')
+          candidates = []
+          for root in search_roots:
+              if not root.exists():
+                  continue
+              for p in root.rglob("*.apk"):
+                  if not p.is_file():
+                      continue
+                  parts = set(p.parts)
+                  name_lower = p.name.lower()
+                  if "androidtest" in parts or "androidtest" in name_lower:
+                      continue
+                  if root == pathlib.Path("app/build/outputs/apk") and "release" in parts:
+                      continue
+                  candidates.append(p)
+              if candidates:
+                  break
 
-          if [ -z "$APP_ID" ] || [ -z "$VER_NAME" ] || [ -z "$VER_CODE" ]; then
-            echo "::error::Missing required APK metadata in $METADATA_JSON"
-            exit 1
-          fi
+          if not candidates:
+              print("Search directories:", [str(r) for r in search_roots], file=sys.stderr)
+              print("Discovered files under app/build/outputs/apk:", list_discovered_files(), file=sys.stderr)
+              raise SystemExit("::error::No Debug APK found under app/build/outputs/apk")
 
-          if [ -n "$AAPT2_BIN" ]; then
-            BADGING=$("$AAPT2_BIN" dump badging "$DEBUG_APK")
-            BADGE_PKG=$(echo "$BADGING" | sed -n "s/.*package: name='\([^']*\)'.*/\1/p" | head -n 1)
-            if [ "$BADGE_PKG" != "$APP_ID" ]; then
-              echo "::error::APK package mismatch: expected '$APP_ID', got '$BADGE_PKG'"
-              exit 1
-            fi
-          fi
+          candidates.sort(key=lambda p: (p.name != "app-debug.apk", -p.stat().st_mtime, str(p)))
+          apk_path = candidates[0]
+          apk_size = apk_path.stat().st_size
 
-          if [ -n "$APKSIGNER_BIN" ]; then
-            "$APKSIGNER_BIN" verify "$DEBUG_APK"
-          fi
+          if apk_size <= 0:
+              raise SystemExit(f"::error::Generated Debug APK at {apk_path} is empty (0 bytes)")
+
+          try:
+              with zipfile.ZipFile(apk_path, "r") as apk:
+                  files = set(apk.namelist())
+                  if "AndroidManifest.xml" not in files:
+                      raise SystemExit(f"::error::Invalid APK {apk_path}: AndroidManifest.xml is missing at archive root")
+                  if not any(f.startswith("classes") and f.endswith(".dex") for f in files):
+                      raise SystemExit(f"::error::Invalid APK {apk_path}: missing compiled DEX classes")
+                  if apk.testzip() is not None:
+                      raise SystemExit(f"::error::Invalid APK {apk_path}: ZIP integrity check failed")
+          except zipfile.BadZipFile as exc:
+              raise SystemExit(f"::error::Invalid APK {apk_path}: File is not a valid ZIP archive ({exc})")
+
+          # Extract metadata from output-metadata.json next to the discovered APK
+          meta_path = apk_path.parent / "output-metadata.json"
+          app_id = ""
+          ver_name = ""
+          ver_code = ""
+          if meta_path.is_file():
+              meta = json.loads(meta_path.read_text(encoding="utf-8"))
+              app_id = str(meta.get("applicationId", "")).strip()
+              elements = meta.get("elements") or []
+              if elements:
+                  ver_name = str(elements[0].get("versionName", "")).strip()
+                  ver_code = str(elements[0].get("versionCode", "")).strip()
+
+          # Parse app_name from strings.xml
+          app_name = "LocalDrop"
+          strings_xml = pathlib.Path("app/src/main/res/values/strings.xml")
+          if strings_xml.is_file():
+              tree = ET.parse(strings_xml)
+              for elem in tree.getroot().findall("string"):
+                  if elem.attrib.get("name") == "app_name" and elem.text:
+                      app_name = elem.text.strip()
+                      break
+
+          # Locate build-tools binaries without fragile shell pipes
+          def find_latest_tool(tool_name):
+              if not sdk_root:
+                  return None
+              bt_dir = pathlib.Path(sdk_root) / "build-tools"
+              if not bt_dir.is_dir():
+                  return None
+              matches = sorted(bt_dir.glob(f"*/{tool_name}"))
+              return str(matches[-1]) if matches else None
+
+          aapt2_bin = find_latest_tool("aapt2")
+          apksigner_bin = find_latest_tool("apksigner")
+
+          if aapt2_bin and os.access(aapt2_bin, os.X_OK):
+              badging = subprocess.check_output([aapt2_bin, "dump", "badging", str(apk_path)], text=True)
+              m_pkg = re.search(r"package:\s+name='([^']+)'", badging)
+              m_vcode = re.search(r"versionCode='([^']+)'", badging)
+              m_vname = re.search(r"versionName='([^']+)'", badging)
+              badge_pkg = m_pkg.group(1) if m_pkg else ""
+              badge_vcode = m_vcode.group(1) if m_vcode else ""
+              badge_vname = m_vname.group(1) if m_vname else ""
+
+              if app_id and badge_pkg and badge_pkg != app_id:
+                  raise SystemExit(f"::error::APK package mismatch: expected '{app_id}', got '{badge_pkg}'")
+              if ver_code and badge_vcode and badge_vcode != ver_code:
+                  raise SystemExit(f"::error::APK versionCode mismatch: expected '{ver_code}', got '{badge_vcode}'")
+              if ver_name and badge_vname and badge_vname != ver_name:
+                  raise SystemExit(f"::error::APK versionName mismatch: expected '{ver_name}', got '{badge_vname}'")
+
+              app_id = app_id or badge_pkg
+              ver_code = ver_code or badge_vcode
+              ver_name = ver_name or badge_vname
+
+          if not app_id or not ver_name or not ver_code:
+              raise SystemExit(f"::error::Could not determine applicationId/versionName/versionCode for {apk_path}")
+
+          if apksigner_bin and os.access(apksigner_bin, os.X_OK):
+              subprocess.check_call([apksigner_bin, "verify", str(apk_path)])
+
+          human_size = f"{apk_size / (1024 * 1024):.2f} MiB ({apk_size} bytes)"
+          print(f"APK validation successful: {apk_path} ({human_size})", file=sys.stderr)
+          print(f"apk_path={apk_path}")
+          print(f"apk_name={apk_path.name}")
+          print(f"apk_size={human_size}")
+          print(f"app_name={app_name}")
+          print(f"application_id={app_id}")
+          print(f"version_name={ver_name}")
+          print(f"version_code={ver_code}")
+          PY
+          )
 
           BUILD_DATE=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
-          echo "app_name=${APP_NAME:-LocalDrop}" >> "$GITHUB_OUTPUT"
-          echo "application_id=$APP_ID" >> "$GITHUB_OUTPUT"
-          echo "version_name=$VER_NAME" >> "$GITHUB_OUTPUT"
-          echo "version_code=$VER_CODE" >> "$GITHUB_OUTPUT"
+          printf '%s\n' "$VALIDATION_OUT" >> "$GITHUB_OUTPUT"
           echo "build_date=$BUILD_DATE" >> "$GITHUB_OUTPUT"
 
       - name: Check release signing secrets & build signed Release APK (if configured)
@@ -338,37 +429,83 @@ jobs:
           export STORE_PASSWORD="$STORE_PASS"
           export KEY_PASSWORD="$KEY_PASS"
 
+          rm -rf app/build/outputs/apk/release
           ./gradlew :app:assembleRelease --stacktrace
 
-          RELEASE_APK="app/build/outputs/apk/release/app-release.apk"
-          RELEASE_META="app/build/outputs/apk/release/output-metadata.json"
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          EXPECTED_APP_ID="${{ steps.build_meta.outputs.application_id }}"
+          REL_OUT=$(python3 - "$SDK_ROOT" "$EXPECTED_APP_ID" <<'PY'
+          import os
+          import pathlib
+          import re
+          import shutil
+          import subprocess
+          import sys
+          import zipfile
 
-          if [ ! -s "$RELEASE_APK" ] || [ ! -f "$RELEASE_META" ]; then
-            echo "::error::Signed Release APK missing or empty at $RELEASE_APK"
-            exit 1
-          fi
+          sdk_root = sys.argv[1]
+          expected_app_id = sys.argv[2]
+          search_dir = pathlib.Path("app/build/outputs/apk/release")
+          candidates = [
+              p for p in (search_dir.rglob("*.apk") if search_dir.exists() else [])
+              if p.is_file()
+              and "unsigned" not in p.name.lower()
+              and "androidtest" not in p.name.lower()
+          ]
+          if not candidates:
+              found = [str(p) for p in sorted(search_dir.rglob("*"))] if search_dir.exists() else []
+              print("Discovered release output files:", found, file=sys.stderr)
+              raise SystemExit(f"::error::Signed Release APK missing under {search_dir}")
 
-          if command -v unzip >/dev/null 2>&1; then
-            unzip -tq "$RELEASE_APK" >/dev/null
-          fi
+          candidates.sort(key=lambda p: (p.name != "app-release.apk", -p.stat().st_mtime, str(p)))
+          rel_apk = candidates[0]
+          rel_size = rel_apk.stat().st_size
+          if rel_size <= 0:
+              raise SystemExit(f"::error::Signed Release APK is empty (0 bytes): {rel_apk}")
 
-          AAPT2_BIN=$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -maxdepth 2 -name aapt2 2>/dev/null | sort -V | tail -n 1 || true)
-          APKSIGNER_BIN=$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -maxdepth 2 -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)
+          try:
+              with zipfile.ZipFile(rel_apk, "r") as apk:
+                  files = set(apk.namelist())
+                  if "AndroidManifest.xml" not in files:
+                      raise SystemExit(f"::error::Invalid Release APK {rel_apk}: missing AndroidManifest.xml")
+                  if not any(f.startswith("classes") and f.endswith(".dex") for f in files):
+                      raise SystemExit(f"::error::Invalid Release APK {rel_apk}: missing compiled DEX classes")
+                  if apk.testzip() is not None:
+                      raise SystemExit(f"::error::Invalid Release APK {rel_apk}: ZIP integrity check failed")
+          except zipfile.BadZipFile as exc:
+              raise SystemExit(f"::error::Invalid Release APK {rel_apk}: invalid ZIP ({exc})")
 
-          if [ -n "$AAPT2_BIN" ]; then
-            REL_PKG=$("$AAPT2_BIN" dump badging "$RELEASE_APK" | sed -n "s/.*package: name='\([^']*\)'.*/\1/p" | head -n 1)
-            if [ "$REL_PKG" != "${{ steps.build_meta.outputs.application_id }}" ]; then
-              echo "::error::Release APK application ID mismatch: '$REL_PKG'"
-              exit 1
-            fi
-          fi
+          def find_latest_tool(tool_name):
+              if not sdk_root:
+                  return None
+              bt_dir = pathlib.Path(sdk_root) / "build-tools"
+              if not bt_dir.is_dir():
+                  return None
+              matches = sorted(bt_dir.glob(f"*/{tool_name}"))
+              return str(matches[-1]) if matches else None
 
-          if [ -n "$APKSIGNER_BIN" ]; then
-            "$APKSIGNER_BIN" verify "$RELEASE_APK"
-          else
-            jarsigner -verify "$RELEASE_APK" >/dev/null
-          fi
+          aapt2_bin = find_latest_tool("aapt2")
+          apksigner_bin = find_latest_tool("apksigner")
 
+          if aapt2_bin and os.access(aapt2_bin, os.X_OK):
+              badging = subprocess.check_output([aapt2_bin, "dump", "badging", str(rel_apk)], text=True)
+              m_pkg = re.search(r"package:\s+name='([^']+)'", badging)
+              rel_pkg = m_pkg.group(1) if m_pkg else ""
+              if rel_pkg != expected_app_id:
+                  raise SystemExit(f"::error::Release APK application ID mismatch: expected '{expected_app_id}', got '{rel_pkg}'")
+
+          if apksigner_bin and os.access(apksigner_bin, os.X_OK):
+              subprocess.check_call([apksigner_bin, "verify", str(rel_apk)])
+          elif shutil.which("jarsigner"):
+              subprocess.check_call(["jarsigner", "-verify", str(rel_apk)], stdout=subprocess.DEVNULL)
+
+          print(f"release_apk_path={rel_apk}")
+          print(f"release_apk_name={rel_apk.name}")
+          print(f"release_apk_size={rel_size / (1024 * 1024):.2f} MiB ({rel_size} bytes)")
+          PY
+          )
+
+          printf '%s\n' "$REL_OUT" >> "$GITHUB_OUTPUT"
           echo "release_built=true" >> "$GITHUB_OUTPUT"
 
       - name: Clean up temporary signing files
@@ -388,13 +525,17 @@ jobs:
           rm -rf "$STAGE_DIR"
           mkdir -p "$STAGE_DIR"
 
-          cp "app/build/outputs/apk/debug/app-debug.apk" "$STAGE_DIR/app-debug.apk"
+          DEBUG_APK_PATH="${{ steps.build_meta.outputs.apk_path }}"
+          DEBUG_APK_NAME="${{ steps.build_meta.outputs.apk_name }}"
+          cp "$DEBUG_APK_PATH" "$STAGE_DIR/$DEBUG_APK_NAME"
 
-          if [ "${{ steps.release_build.outputs.release_built }}" = "true" ] && [ -f "app/build/outputs/apk/release/app-release.apk" ]; then
-            cp "app/build/outputs/apk/release/app-release.apk" "$STAGE_DIR/app-release.apk"
-            BUILD_TYPE="debug, release (signed)"
+          RELEASE_APK_PATH="${{ steps.release_build.outputs.release_apk_path || '' }}"
+          RELEASE_APK_NAME="${{ steps.release_build.outputs.release_apk_name || '' }}"
+          if [ "${{ steps.release_build.outputs.release_built }}" = "true" ] && [ -n "$RELEASE_APK_PATH" ] && [ -f "$RELEASE_APK_PATH" ]; then
+            cp "$RELEASE_APK_PATH" "$STAGE_DIR/$RELEASE_APK_NAME"
+            BUILD_VARIANT="debug + release (signed)"
           else
-            BUILD_TYPE="debug"
+            BUILD_VARIANT="debug"
           fi
 
           cat > "$STAGE_DIR/BUILD_INFO.txt" <<EOF
@@ -402,7 +543,9 @@ jobs:
           Application ID: ${{ steps.build_meta.outputs.application_id }}
           Version Name: ${{ steps.build_meta.outputs.version_name }}
           Version Code: ${{ steps.build_meta.outputs.version_code }}
-          Build Type: $BUILD_TYPE
+          Build Variant: $BUILD_VARIANT
+          Debug APK Filename: $DEBUG_APK_NAME
+          Debug APK Size: ${{ steps.build_meta.outputs.apk_size }}
           Git Commit SHA: ${{ github.sha }}
           Build Date (UTC): ${{ steps.build_meta.outputs.build_date }}
           Build Status: success
@@ -427,7 +570,7 @@ jobs:
             STATUS_LABEL="Failed (${{ job.status }})"
           fi
           if [ "${{ steps.release_build.outputs.release_built }}" = "true" ]; then
-            BUILD_TYPES="debug + signed release"
+            BUILD_TYPES="debug + release (signed)"
           else
             BUILD_TYPES="debug"
           fi
@@ -440,7 +583,9 @@ jobs:
             echo "| **Application ID** | \`${{ steps.build_meta.outputs.application_id || 'com.aistudio.localdrop.wzkp' }}\` |"
             echo "| **Version Name** | \`${{ steps.build_meta.outputs.version_name || 'N/A' }}\` |"
             echo "| **Version Code** | \`${{ steps.build_meta.outputs.version_code || 'N/A' }}\` |"
-            echo "| **Build Type** | ${BUILD_TYPES} |"
+            echo "| **Build Variant** | ${BUILD_TYPES} |"
+            echo "| **APK Filename** | \`${{ steps.build_meta.outputs.apk_name || 'N/A' }}\` |"
+            echo "| **APK File Size** | ${{ steps.build_meta.outputs.apk_size || 'N/A' }} |"
             echo "| **Git Commit SHA** | \`${{ github.sha }}\` |"
             echo "| **Build Date (UTC)** | ${{ steps.build_meta.outputs.build_date || 'N/A' }} |"
             echo "| **Build Status** | **${STATUS_LABEL}** |"
@@ -475,9 +620,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          SRC_APK="${{ runner.temp }}/release-assets/app-release.apk"
+          REL_NAME="${{ needs.build-apk.outputs.release_apk_name || 'app-release.apk' }}"
+          SRC_APK="${{ runner.temp }}/release-assets/${REL_NAME}"
           if [ ! -s "$SRC_APK" ]; then
-            echo "::error::Signed app-release.apk missing from LocalSend-Android-APK artifact"
+            echo "::error::Signed release APK (${REL_NAME}) missing from LocalSend-Android-APK artifact"
             exit 1
           fi
           TAG_NAME="${{ github.ref_name }}"
