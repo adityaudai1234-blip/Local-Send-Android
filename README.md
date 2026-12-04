@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="app/src/main/res/drawable/app_launcher_icon_1793968656895.jpg" alt="LocalDrop App Icon" width="112" height="112" />
+<img src="Assets/Icon.png" alt="LocalDrop App Icon" width="112" height="112" />
 
 # 🚀 LocalDrop — Private Local-Network File Sharing for Android
 
