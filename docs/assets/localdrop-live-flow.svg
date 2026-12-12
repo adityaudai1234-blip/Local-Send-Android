@@ -1,0 +1,223 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 400" width="960" height="400" role="img" aria-label="LocalDrop live peer-to-peer local network file sharing flow">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#060B16" />
+      <stop offset="50%" stop-color="#0B1324" />
+      <stop offset="100%" stop-color="#070E1C" />
+    </linearGradient>
+    <linearGradient id="cardGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#111C33" />
+      <stop offset="100%" stop-color="#0B1222" />
+    </linearGradient>
+    <linearGradient id="cyanLine" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#38BDF8" />
+      <stop offset="50%" stop-color="#60A5FA" />
+      <stop offset="100%" stop-color="#34D399" />
+    </linearGradient>
+    <linearGradient id="ackLine" x1="100%" y1="0%" x2="0%" y2="0%">
+      <stop offset="0%" stop-color="#34D399" />
+      <stop offset="100%" stop-color="#38BDF8" />
+    </linearGradient>
+    <filter id="glowCyan" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="3.5" result="blur" />
+      <feMerge>
+        <feMergeNode in="blur" />
+        <feMergeNode in="SourceGraphic" />
+      </feMerge>
+    </filter>
+    <pattern id="grid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <path d="M 24 0 L 0 0 0 24" fill="none" stroke="#1E293B" stroke-width="0.6" opacity="0.45" />
+    </pattern>
+
+    <path id="sendPath" d="M 274 176 C 350 144, 610 144, 686 176" />
+    <path id="ackPath" d="M 686 244 C 610 276, 350 276, 274 244" />
+
+    <style>
+      .title { font: 700 18px system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; fill: #F8FAFC; }
+      .subtitle { font: 500 12px system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; fill: #94A3B8; }
+      .cardTitle { font: 700 15px system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; fill: #F8FAFC; }
+      .cardSub { font: 500 11.5px system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; fill: #94A3B8; }
+      .mono { font: 600 11px ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace; fill: #7DD3FC; }
+      .monoGreen { font: 600 11px ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace; fill: #6EE7B7; }
+      .pillText { font: 700 10.5px ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace; fill: #E2E8F0; }
+      .stepTitle { font: 700 11.5px system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; fill: #F1F5F9; }
+      .stepSub { font: 500 10px system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; fill: #94A3B8; }
+
+      .streamSend {
+        stroke-dasharray: 8 8;
+        animation: dashForward 1.1s linear infinite;
+      }
+      .streamAck {
+        stroke-dasharray: 6 8;
+        animation: dashBack 1.4s linear infinite;
+      }
+      @keyframes dashForward {
+        to { stroke-dashoffset: -32; }
+      }
+      @keyframes dashBack {
+        to { stroke-dashoffset: 28; }
+      }
+
+      .radar1 {
+        transform-origin: 480px 210px;
+        animation: radarPulse 2.8s ease-out infinite;
+      }
+      .radar2 {
+        transform-origin: 480px 210px;
+        animation: radarPulse 2.8s ease-out 1.4s infinite;
+      }
+      @keyframes radarPulse {
+        0% { opacity: 0.75; transform: scale(0.55); }
+        100% { opacity: 0; transform: scale(1.65); }
+      }
+
+      .step1 { animation: stepGlow 6s ease-in-out 0s infinite; }
+      .step2 { animation: stepGlow 6s ease-in-out 1.5s infinite; }
+      .step3 { animation: stepGlow 6s ease-in-out 3.0s infinite; }
+      .step4 { animation: stepGlow 6s ease-in-out 4.5s infinite; }
+      @keyframes stepGlow {
+        0%, 100% { stroke: #1E293B; }
+        20%, 35% { stroke: #38BDF8; }
+      }
+    </style>
+  </defs>
+
+  <!-- Canvas Background -->
+  <rect width="960" height="400" rx="18" fill="url(#bgGrad)" stroke="#1E293B" stroke-width="1.5" />
+  <rect width="960" height="400" rx="18" fill="url(#grid)" />
+
+  <!-- Top Header Bar -->
+  <rect x="20" y="16" width="920" height="44" rx="10" fill="#0D1628" stroke="#1E293B" />
+  <circle cx="42" cy="38" r="5" fill="#10B981">
+    <animate attributeName="opacity" values="1;0.35;1" dur="1.6s" repeatCount="indefinite" />
+  </circle>
+  <text x="56" y="42" class="title">LocalDrop Live Peer-to-Peer Engine</text>
+
+  <!-- Top Status Badges -->
+  <g transform="translate(552, 24)">
+    <rect x="0" y="0" width="118" height="28" rx="14" fill="#0E293B" stroke="#38BDF8" stroke-opacity="0.45" />
+    <text x="59" y="18" text-anchor="middle" class="pillText">TLS 1.3 · P-256</text>
+
+    <rect x="128" y="0" width="122" height="28" rx="14" fill="#0B2922" stroke="#10B981" stroke-opacity="0.45" />
+    <text x="189" y="18" text-anchor="middle" class="pillText">ZERO CLOUD</text>
+
+    <rect x="260" y="0" width="114" height="28" rx="14" fill="#1B1B3A" stroke="#818CF8" stroke-opacity="0.45" />
+    <text x="317" y="18" text-anchor="middle" class="pillText">LAN :53317</text>
+  </g>
+
+  <!-- Left Node: Android Device -->
+  <g transform="translate(26, 86)">
+    <rect width="248" height="220" rx="16" fill="url(#cardGrad)" stroke="#38BDF8" stroke-opacity="0.45" stroke-width="1.5" />
+    <!-- Phone Silhouette -->
+    <rect x="20" y="20" width="44" height="72" rx="8" fill="#071120" stroke="#38BDF8" stroke-width="1.8" />
+    <rect x="34" y="25" width="16" height="3" rx="1.5" fill="#38BDF8" opacity="0.6" />
+    <rect x="27" y="37" width="30" height="26" rx="4" fill="#0E2942" />
+    <path d="M 33 47 L 40 47 L 43 50 L 51 50 L 51 58 L 33 58 Z" fill="#38BDF8" />
+    <circle cx="42" cy="83" r="3" fill="#38BDF8" opacity="0.7" />
+
+    <text x="78" y="40" class="cardTitle">LocalDrop Android</text>
+    <text x="78" y="58" class="cardSub">Kotlin · Jetpack Compose M3</text>
+    <text x="78" y="76" class="mono">com.aistudio.localdrop.wzkp</text>
+
+    <!-- Capability Tags -->
+    <rect x="20" y="106" width="208" height="28" rx="7" fill="#0A162B" stroke="#1E293B" />
+    <text x="32" y="124" class="mono">mDNS: NsdDiscoveryManager</text>
+
+    <rect x="20" y="142" width="208" height="28" rx="7" fill="#0A162B" stroke="#1E293B" />
+    <text x="32" y="160" class="mono">Keystore: AES-256-GCM + TLS</text>
+
+    <rect x="20" y="178" width="208" height="28" rx="7" fill="#07221B" stroke="#10B981" stroke-opacity="0.35" />
+    <text x="32" y="196" class="monoGreen">SAF Folder Tree + Room v6</text>
+  </g>
+
+  <!-- Right Node: Tauri Desktop / Android Peer -->
+  <g transform="translate(686, 86)">
+    <rect width="248" height="220" rx="16" fill="url(#cardGrad)" stroke="#34D399" stroke-opacity="0.45" stroke-width="1.5" />
+    <!-- Laptop Silhouette -->
+    <rect x="18" y="26" width="52" height="36" rx="4" fill="#071120" stroke="#34D399" stroke-width="1.8" />
+    <rect x="25" y="33" width="38" height="22" rx="2" fill="#0B2922" />
+    <path d="M 12 66 L 76 66 L 71 73 L 17 73 Z" fill="#10B981" opacity="0.85" />
+    <path d="M 35 39 L 42 39 L 44 41 L 52 41 L 52 50 L 35 50 Z" fill="#34D399" />
+
+    <text x="82" y="40" class="cardTitle">Tauri / Peer Node</text>
+    <text x="82" y="58" class="cardSub">Windows · Linux · macOS · Android</text>
+    <text x="82" y="76" class="monoGreen">Protocol v2 (v1 compatible)</text>
+
+    <rect x="20" y="106" width="208" height="28" rx="7" fill="#0A162B" stroke="#1E293B" />
+    <text x="32" y="124" class="monoGreen">Service: _lsend._tcp. :53317</text>
+
+    <rect x="20" y="142" width="208" height="28" rx="7" fill="#0A162B" stroke="#1E293B" />
+    <text x="32" y="160" class="monoGreen">Verify: Pin Check + SHA-256</text>
+
+    <rect x="20" y="178" width="208" height="28" rx="7" fill="#07221B" stroke="#10B981" stroke-opacity="0.35" />
+    <text x="32" y="196" class="monoGreen">Atomic Commit + Conflict Safe</text>
+  </g>
+
+  <!-- Central LAN / mDNS Hub & Animated Streams -->
+  <circle cx="480" cy="210" r="46" fill="none" stroke="#38BDF8" stroke-width="1.6" class="radar1" />
+  <circle cx="480" cy="210" r="46" fill="none" stroke="#34D399" stroke-width="1.6" class="radar2" />
+
+  <!-- Stream Paths -->
+  <path d="M 274 176 C 350 144, 610 144, 686 176" fill="none" stroke="#0F2A44" stroke-width="4" />
+  <path d="M 274 176 C 350 144, 610 144, 686 176" fill="none" stroke="url(#cyanLine)" stroke-width="2.5" class="streamSend" />
+
+  <path d="M 686 244 C 610 276, 350 276, 274 244" fill="none" stroke="#0D2922" stroke-width="4" />
+  <path d="M 686 244 C 610 276, 350 276, 274 244" fill="none" stroke="url(#ackLine)" stroke-width="2.5" class="streamAck" />
+
+  <!-- Hub Core Badge -->
+  <g transform="translate(416, 174)">
+    <rect width="128" height="72" rx="14" fill="#091326" stroke="#38BDF8" stroke-width="1.6" filter="url(#glowCyan)" />
+    <text x="64" y="25" text-anchor="middle" class="cardTitle">Wi-Fi / LAN</text>
+    <text x="64" y="43" text-anchor="middle" class="mono">_lsend._tcp.</text>
+    <text x="64" y="59" text-anchor="middle" class="monoGreen">Direct P2P Socket</text>
+  </g>
+
+  <!-- Animated Forward File/Chunk Packets -->
+  <g filter="url(#glowCyan)">
+    <rect x="-18" y="-11" width="36" height="22" rx="5" fill="#0EA5E9" stroke="#E0F2FE" stroke-width="1.2" />
+    <text x="0" y="3.5" text-anchor="middle" style="font:700 8.5px monospace; fill:#031525;">LSD1</text>
+    <animateMotion dur="2.2s" repeatCount="indefinite" rotate="auto">
+      <mpath href="#sendPath" />
+    </animateMotion>
+  </g>
+
+  <g filter="url(#glowCyan)">
+    <rect x="-18" y="-11" width="36" height="22" rx="5" fill="#38BDF8" stroke="#E0F2FE" stroke-width="1.2" />
+    <text x="0" y="3.5" text-anchor="middle" style="font:700 8.5px monospace; fill:#031525;">LSD1</text>
+    <animateMotion dur="2.2s" begin="1.1s" repeatCount="indefinite" rotate="auto">
+      <mpath href="#sendPath" />
+    </animateMotion>
+  </g>
+
+  <!-- Animated Reverse LSEO / ACK Packet -->
+  <g filter="url(#glowCyan)">
+    <rect x="-20" y="-10" width="40" height="20" rx="5" fill="#10B981" stroke="#D1FAE5" stroke-width="1.2" />
+    <text x="0" y="3.5" text-anchor="middle" style="font:700 8.5px monospace; fill:#022C22;">LSEO</text>
+    <animateMotion dur="2.6s" repeatCount="indefinite">
+      <mpath href="#ackPath" />
+    </animateMotion>
+  </g>
+
+  <!-- Channel Labels -->
+  <text x="480" y="138" text-anchor="middle" class="mono">TLS Binary Chunk Stream ("LSD1" · 32-256 KB + Offset)</text>
+  <text x="480" y="286" text-anchor="middle" class="monoGreen">EOF SHA-256 ("LSEO") + TRANSFER_COMPLETED ACK</text>
+
+  <!-- Bottom Live 4-Step Pipeline Strip -->
+  <g transform="translate(26, 322)">
+    <rect x="0" y="0" width="218" height="58" rx="10" fill="#0B1325" stroke-width="1.6" class="step1" />
+    <text x="14" y="23" class="stepTitle">1. mDNS Discovery</text>
+    <text x="14" y="42" class="stepSub">Broadcast &amp; resolve _lsend._tcp.</text>
+
+    <rect x="230" y="0" width="218" height="58" rx="10" fill="#0B1325" stroke-width="1.6" class="step2" />
+    <text x="244" y="23" class="stepTitle">2. QR / Nonce Pairing</text>
+    <text x="244" y="42" class="stepSub">120s token + EC P-256 pin</text>
+
+    <rect x="460" y="0" width="218" height="58" rx="10" fill="#0B1325" stroke-width="1.6" class="step3" />
+    <text x="474" y="23" class="stepTitle">3. Consent &amp; Resume</text>
+    <text x="474" y="42" class="stepSub">O(1) 256 KB SHA-256 offset</text>
+
+    <rect x="690" y="0" width="218" height="58" rx="10" fill="#0B1325" stroke-width="1.6" class="step4" />
+    <text x="704" y="23" class="stepTitle">4. Atomic Disk Commit</text>
+    <text x="704" y="42" class="stepSub">Sanitized path → Downloads/SAF</text>
+  </g>
+</svg>

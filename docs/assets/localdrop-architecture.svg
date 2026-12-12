@@ -1,0 +1,97 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 390" width="960" height="390" role="img" aria-label="LocalDrop Android layered MVVM architecture and reactive StateFlow data flow">
+  <defs>
+    <linearGradient id="aBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#060B16" />
+      <stop offset="100%" stop-color="#0D1527" />
+    </linearGradient>
+    <filter id="aGlow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="2.5" result="blur" />
+      <feMerge>
+        <feMergeNode in="blur" />
+        <feMergeNode in="SourceGraphic" />
+      </feMerge>
+    </filter>
+    <path id="upLeft" d="M 210 278 L 210 112" />
+    <path id="upMid" d="M 480 278 L 480 112" />
+    <path id="upRight" d="M 750 278 L 750 112" />
+    <path id="downFlow" d="M 330 112 L 330 278" />
+    <path id="downRight" d="M 630 112 L 630 278" />
+
+    <style>
+      .tHdr { font: 700 17px system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; fill: #F8FAFC; }
+      .tSub { font: 500 11.5px system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; fill: #94A3B8; }
+      .layerHdr { font: 700 13px system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; fill: #F8FAFC; }
+      .chipTitle { font: 700 11.5px ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace; fill: #E2E8F0; }
+      .chipSub { font: 500 10px system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; fill: #94A3B8; }
+      .upFlow { stroke-dasharray: 5 5; animation: flowUp 1.3s linear infinite; }
+      .dnFlow { stroke-dasharray: 5 5; animation: flowDn 1.3s linear infinite; }
+      @keyframes flowUp { to { stroke-dashoffset: 20; } }
+      @keyframes flowDn { to { stroke-dashoffset: -20; } }
+    </style>
+  </defs>
+
+  <rect width="960" height="390" rx="18" fill="url(#aBg)" stroke="#1E293B" stroke-width="1.5" />
+  <text x="28" y="34" class="tHdr">LocalDrop Android — Layered MVVM &amp; Reactive State Architecture</text>
+  <text x="28" y="53" class="tSub">Manual DI via DefaultAppContainer · Unidirectional UI Actions · Live StateFlow Updates</text>
+
+  <!-- Vertical Data/State Connectors -->
+  <line x1="210" y1="126" x2="210" y2="278" stroke="#38BDF8" stroke-width="1.8" class="upFlow" />
+  <line x1="330" y1="126" x2="330" y2="278" stroke="#818CF8" stroke-width="1.8" class="dnFlow" />
+  <line x1="480" y1="126" x2="480" y2="278" stroke="#34D399" stroke-width="1.8" class="upFlow" />
+  <line x1="630" y1="126" x2="630" y2="278" stroke="#818CF8" stroke-width="1.8" class="dnFlow" />
+  <line x1="750" y1="126" x2="750" y2="278" stroke="#34D399" stroke-width="1.8" class="upFlow" />
+
+  <!-- Animated Reactive Pulses -->
+  <circle r="4" fill="#38BDF8" filter="url(#aGlow)"><animateMotion dur="2s" repeatCount="indefinite"><mpath href="#upLeft" /></animateMotion></circle>
+  <circle r="4" fill="#34D399" filter="url(#aGlow)"><animateMotion dur="2s" begin="0.5s" repeatCount="indefinite"><mpath href="#upMid" /></animateMotion></circle>
+  <circle r="4" fill="#34D399" filter="url(#aGlow)"><animateMotion dur="2s" begin="1.0s" repeatCount="indefinite"><mpath href="#upRight" /></animateMotion></circle>
+  <circle r="4" fill="#818CF8" filter="url(#aGlow)"><animateMotion dur="2.2s" begin="0.3s" repeatCount="indefinite"><mpath href="#downFlow" /></animateMotion></circle>
+  <circle r="4" fill="#818CF8" filter="url(#aGlow)"><animateMotion dur="2.2s" begin="1.1s" repeatCount="indefinite"><mpath href="#downRight" /></animateMotion></circle>
+
+  <!-- Layer 1: Presentation -->
+  <rect x="28" y="72" width="904" height="74" rx="12" fill="#0D1930" stroke="#38BDF8" stroke-opacity="0.55" />
+  <text x="44" y="94" class="layerHdr">PRESENTATION LAYER — Jetpack Compose Material 3 + System Integrations</text>
+  <rect x="44" y="104" width="212" height="30" rx="7" fill="#091224" stroke="#1E293B" />
+  <text x="150" y="123" text-anchor="middle" class="chipTitle">Compose M3 Screens &amp; Nav</text>
+
+  <rect x="268" y="104" width="212" height="30" rx="7" fill="#091224" stroke="#1E293B" />
+  <text x="374" y="123" text-anchor="middle" class="chipTitle">StateFlow ViewModels</text>
+
+  <rect x="492" y="104" width="212" height="30" rx="7" fill="#091224" stroke="#1E293B" />
+  <text x="598" y="123" text-anchor="middle" class="chipTitle">Share Sheet Intent Flow</text>
+
+  <rect x="716" y="104" width="200" height="30" rx="7" fill="#091224" stroke="#1E293B" />
+  <text x="816" y="123" text-anchor="middle" class="chipTitle">3 Glance App Widgets</text>
+
+  <!-- Layer 2: Domain -->
+  <rect x="112" y="176" width="736" height="66" rx="12" fill="#111834" stroke="#818CF8" stroke-opacity="0.55" />
+  <text x="128" y="198" class="layerHdr">DOMAIN LAYER — Pure Contracts, Immutable Models &amp; Error Normalization</text>
+  <rect x="128" y="206" width="232" height="26" rx="6" fill="#0A1024" stroke="#1E293B" />
+  <text x="244" y="223" text-anchor="middle" class="chipTitle">Device · PairedDevice · TransferItem</text>
+
+  <rect x="372" y="206" width="216" height="26" rx="6" fill="#0A1024" stroke="#1E293B" />
+  <text x="480" y="223" text-anchor="middle" class="chipTitle">Repository Interfaces</text>
+
+  <rect x="600" y="206" width="232" height="26" rx="6" fill="#0A1024" stroke="#1E293B" />
+  <text x="716" y="223" text-anchor="middle" class="chipTitle">AppErrorMapper &amp; Sanitizer</text>
+
+  <!-- Layer 3: Data & Hardware -->
+  <rect x="28" y="272" width="904" height="96" rx="12" fill="#081E1A" stroke="#10B981" stroke-opacity="0.55" />
+  <text x="44" y="294" class="layerHdr">DATA, NETWORKING &amp; SECURITY LAYER — Offline LAN Engine</text>
+
+  <rect x="44" y="304" width="206" height="50" rx="8" fill="#071516" stroke="#10B981" stroke-opacity="0.35" />
+  <text x="147" y="324" text-anchor="middle" class="chipTitle">NsdDiscoveryManager</text>
+  <text x="147" y="342" text-anchor="middle" class="chipSub">_lsend._tcp. + MulticastLock</text>
+
+  <rect x="262" y="304" width="212" height="50" rx="8" fill="#071516" stroke="#10B981" stroke-opacity="0.35" />
+  <text x="368" y="324" text-anchor="middle" class="chipTitle">TcpServer / TlsTransport</text>
+  <text x="368" y="342" text-anchor="middle" class="chipSub">EC P-256 Pin + Backoff</text>
+
+  <rect x="486" y="304" width="212" height="50" rx="8" fill="#071516" stroke="#10B981" stroke-opacity="0.35" />
+  <text x="592" y="324" text-anchor="middle" class="chipTitle">TransferManager &amp; Service</text>
+  <text x="592" y="342" text-anchor="middle" class="chipSub">LSD1/LSEO + Resume + Notify</text>
+
+  <rect x="710" y="304" width="206" height="50" rx="8" fill="#071516" stroke="#10B981" stroke-opacity="0.35" />
+  <text x="813" y="324" text-anchor="middle" class="chipTitle">Room v6 · DataStore · SAF</text>
+  <text x="813" y="342" text-anchor="middle" class="chipSub">Keystore AES-GCM + Storage</text>
+</svg>

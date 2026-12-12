@@ -20,7 +20,11 @@
 
 <br />
 
-<img src="app/src/main/res/drawable/img_onboarding_share_1795360246757.jpg" alt="LocalDrop Local File Sharing Banner" width="640" />
+<img src="docs/assets/localdrop-live-flow.svg" alt="LocalDrop Live Peer-to-Peer Working Flow" width="900" />
+
+<br /><br />
+
+<img src="app/src/main/res/drawable/img_onboarding_share_1795360246757.jpg" alt="LocalDrop Local File Sharing Banner" width="600" />
 
 </div>
 
@@ -29,6 +33,7 @@
 ## 🧭 Table of Contents
 
 - [✨ Overview & Why LocalDrop](#-overview--why-localdrop)
+- [🎬 How LocalDrop Works (Live Diagrams)](#-how-localdrop-works-live-diagrams)
 - [🎯 Key Features](#-key-features)
 - [🏗️ Architecture & Repository Structure](#️-architecture--repository-structure)
 - [🧰 Tech Stack & Project Specs](#-tech-stack--project-specs)
@@ -53,6 +58,37 @@
 
 ---
 
+## 🎬 How LocalDrop Works (Live Diagrams)
+
+LocalDrop runs an end-to-end **local-network transfer engine** compatible with both Android peers and Tauri desktop peers (`Windows`, `Linux`, `macOS`).
+
+<div align="center">
+
+<img src="docs/assets/localdrop-protocol-pipeline.svg" alt="LocalDrop v2 Live Protocol & Binary Transfer Pipeline" width="900" />
+
+</div>
+
+### Step-by-Step Lifecycle
+
+1. **📡 Local Discovery (`_lsend._tcp.` on port `53317`)**
+   - `NsdDiscoveryManager` advertises and discovers peers on the local Wi-Fi/LAN via DNS-SD (`NsdManager`) with `WifiManager.MulticastLock` active only while scanning or advertising.
+   - Advertised TXT records share `alias`, `deviceType`, `protocol` (`v2`), `version`, `fingerprint`, `tlsSupported`, and the node's EC P-256 `certFingerprint`.
+
+2. **🤝 QR Pairing & Replay Protection**
+   - Peers pair via CameraX + ZXing QR codes (`localdrop://pair?...` deep links or JSON payloads) containing a **single-use `sessionId`** (`120s` TTL) and ephemeral token.
+   - `PAIRING_ACCEPTED` exchanges a mutual permanent token encrypted at rest in **Android Keystore (`AES-256-GCM`)**, while `AUTHENTICATION_REQUEST` guards against replays with unique nonces and a `±5 minute` clock window.
+
+3. **🛡️ TLS Pinning, Consent & O(1) Resume Negotiation**
+   - `TcpServer` inspects the first byte (`0x16` TLS ClientHello vs length-prefixed JSON) to upgrade `v2` streams transparently to **TLS 1.2 / 1.3** and verify the pinned **EC P-256 SHA-256 fingerprint**.
+   - Incoming `TRANSFER_REQUEST` messages validate storage headroom (`fileSize + 50 MB`), size limits, and executable extensions before prompting user consent (or honoring per-peer `autoAccept`).
+   - Interrupted transfers resume cleanly via `TRANSFER_READY` using O(1) incremental `MessageDigest.clone()` SHA-256 checkpoints every `256 KB`.
+
+4. **📦 Streaming Binary Chunks (`"LSD1"` / `"LSEO"`) & Atomic Commit**
+   - Raw payloads stream in `32–256 KB` `"LSD1"` (`0x4C534431`) frames directly to `cacheDir/transfer_temp/` (never buffering multi-gigabyte files in RAM).
+   - At EOF, an `"LSEO"` (`0x4C53454F`) frame carries the 32-byte SHA-256 digest; `StorageManager` verifies integrity, sanitizes `relativePath` (blocking `..` escapes and symlinks), resolves duplicate collisions (`Rename`, `Overwrite`, `Skip`), commits to `Downloads/LocalDrop` or a chosen SAF folder, and saves history in **Room v6**.
+
+---
+
 ## 🎯 Key Features
 
 | Category | Sticker | Capabilities |
@@ -68,7 +104,13 @@
 
 ## 🏗️ Architecture & Repository Structure
 
-LocalDrop follows **MVVM + Clean Architecture** with immutable domain models, StateFlow-driven ViewModels, Room v6 persistence, DataStore preferences, and a standalone protocol test harness:
+LocalDrop follows **MVVM + Clean Architecture** with immutable domain models, `StateFlow`-driven ViewModels, manual constructor wiring via `DefaultAppContainer`, `Room v6` persistence, `DataStore` preferences, and a standalone Node.js protocol test harness:
+
+<div align="center">
+
+<img src="docs/assets/localdrop-architecture.svg" alt="LocalDrop Android Layered MVVM Architecture & Live StateFlow Diagram" width="900" />
+
+</div>
 
 ```text
 .
